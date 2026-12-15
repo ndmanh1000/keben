@@ -62,7 +62,7 @@ const CHEEK_LEFT = 50, CHEEK_RIGHT = 280, FACE_LEFT = 234, FACE_RIGHT = 454, NOS
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 
-/* ── Thon mặt: kéo nhẹ đường hàm về phía sống mũi ── */
+/* ── Bóp mặt: chỉ thu hai góc quai hàm vào trong; má, gò má và cằm giữ nguyên ── */
 
 interface Pull { x: number; y: number; vx: number; vy: number; }
 
@@ -108,19 +108,23 @@ function warp(img: ImageData, pulls: Pull[], r: number) {
 function slimFace(img: ImageData, face: Face, amount: number) {
   if (face.length < 455) return;
   const width = dist(face[FACE_LEFT], face[FACE_RIGHT]);
-  // Trục dọc của mặt đi từ sống mũi xuống cằm; đường hàm được kéo vuông góc về phía trục này.
+  // Trục dọc của mặt đi từ sống mũi xuống cằm; hai góc quai hàm được kéo vuông góc về phía trục này.
   const top = face[NOSE], bottom = face[CHIN];
   const ax = bottom.x - top.x, ay = bottom.y - top.y, len2 = ax * ax + ay * ay || 1;
-  const move = width * 0.058 * amount;
+  const move = width * 0.07 * amount;
   const pulls: Pull[] = [];
-  for (const i of [...JAW_LEFT, ...JAW_RIGHT]) {
+  // Mạnh nhất ở góc hàm, nhẹ dần về hai đầu; bỏ điểm sát tai (gò má) và điểm sát cằm.
+  const JAW_WEIGHT = [0, 0.45, 1, 1, 0.55, 0];
+  for (const [n, i] of [...JAW_LEFT, ...JAW_RIGHT].entries()) {
+    const k = JAW_WEIGHT[n % JAW_WEIGHT.length];
+    if (!k) continue;
     const p = face[i];
     const t = ((p.x - top.x) * ax + (p.y - top.y) * ay) / len2;
     const qx = top.x + ax * t, qy = top.y + ay * t;
     const d = Math.hypot(qx - p.x, qy - p.y) || 1;
-    pulls.push({ x: p.x, y: p.y, vx: ((qx - p.x) / d) * move, vy: ((qy - p.y) / d) * move });
+    pulls.push({ x: p.x, y: p.y, vx: ((qx - p.x) / d) * move * k, vy: ((qy - p.y) / d) * move * k });
   }
-  warp(img, pulls, width * 0.42);
+  warp(img, pulls, width * 0.26);
 }
 
 /* ── Làm mịn: trộn với bản mờ ở vùng da, giữ lại các đường nét ── */

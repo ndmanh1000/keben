@@ -1,0 +1,460 @@
+import fs from 'fs';
+import path from 'path';
+import { randomBytes, randomInt, createHash, timingSafeEqual } from 'crypto';
+import {
+  Slot, FrameId, FilterId, LayoutId, Phase, Session, ResultStyle, RoomState, ShareData,
+  FRAMES, FILTERS, LAYOUTS, SHOT_OPTIONS, COUNTDOWN_OPTIONS, LEAD_MS, MAX_SHOT_BYTES, shotTime, sessionEnd,
+} from '../shared';
+
+/* ── Lưu trữ ──
+ * Mỗi phòng là một thư mục data/rooms/<mã>/ gồm room.json và các ảnh đã chụp.
+ * Trạng thái kết nối (ai đang mở trang) chỉ nằm trong bộ nhớ.
+ */
+
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const ROOMS_DIR = path.join(DATA_DIR, 'rooms');
+
+const PHOTO_TTL_MS = 24 * 60 * 60 * 1000;   // ảnh tự xóa sau 24 giờ
+const IDLE_TTL_MS = 6 * 60 * 60 * 1000;     // phòng chưa chụp gì tự xóa sau 6 giờ không ai vào
+const OFFLINE_GRACE_MS = 4000;              // chờ một chút khi người dùng tải lại trang
+const MAX_ROOMS = 2000;
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+interface Member {
+  slot: Slot;
+  tokenHash: string;
+  name: string;
+  place: string;
+  ready: boolean;
+  beauty: boolean;
+  mic?: boolean;
+}
+
+interface Room {
+  code: string;
+  shareId: string;
+  createdAt: number;
+  touchedAt: number;
+  lastShotAt: number | null;
+  phase: Phase;
+  frame: FrameId;
+  shots: number;
+  countdown: number;
+  swapped: boolean;
+  members: Member[];
+  session: Session | null;
+  style: ResultStyle;
+}
+
+type Send = (event: string, data: unknown) => void;
+interface Live {
+  streams: [Set<Send>, Set<Send>];
+  offlineTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null];
+}
+
+interface Store {
+  rooms: Map<string, Room>;
+  live: Map<string, Live>;
+  byShare: Map<string, string>;
+  buckets: Map<string, { count: number; resetAt: number }>;
+  loaded: boolean;
+  sweeper: ReturnType<typeof setInterval> | null;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __keBen: Store | undefined;
+}
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+function store(): Store {
+  if (!globalThis.__keBen) {
+    globalThis.__keBen = { rooms: new Map(), live: new Map(), byShare: new Map(), buckets: new Map(), loaded: false, sweeper: null };
+  }
+  const s = globalThis.__keBen;
+  if (!s.loaded) {
+    s.loaded = true;
+    loadFromDisk(s);
+    s.sweeper = setInterval(sweep, 5 * 60 * 1000);
+    s.sweeper.unref?.();
+  }
+  return s;
+}
+
+const roomDir = (code: string) => path.join(ROOMS_DIR, code);
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+function loadFromDisk(s: Store) {
+  let dirs: string[] = [];
+  try { dirs = fs.readdirSync(ROOMS_DIR); } catch { return; }
+  for (const code of dirs) {
+    try {
+      const room = JSON.parse(fs.readFileSync(path.join(roomDir(code), 'room.json'), 'utf8')) as Room;
+      if (room.code !== code) continue;
+      room.members.forEach(m => { m.ready = false; });
+      s.rooms.set(code, room);
+      s.byShare.set(room.shareId, code);
+    } catch { /* thư mục hỏng sẽ được dọn ở lần quét sau */ }
+  }
+  sweep();
+}
+
+function persist(room: Room) {
+  try {
+    fs.mkdirSync(roomDir(room.code), { recursive: true });
+    const tmp = path.join(roomDir(room.code), 'room.json.tmp');
+    fs.writeFileSync(tmp, JSON.stringify(room));
+    fs.renameSync(tmp, path.join(roomDir(room.code), 'room.json'));
+  } catch (e) {
+    console.error('[rooms] Không ghi được dữ liệu phòng', room.code, e);
+  }
+}
+
+const expiresAt = (room: Room) => (room.lastShotAt ? room.lastShotAt + PHOTO_TTL_MS : room.touchedAt + IDLE_TTL_MS);
+
+function destroy(room: Room) {
+  const s = store();
+  const live = s.live.get(room.code);
+  if (live) {
+    live.streams.forEach(set => set.forEach(send => { try { send('closed', {}); } catch { /* đã ngắt */ } }));
+    live.offlineTimers.forEach(t => t && clearTimeout(t));
+    s.live.delete(room.code);
+  }
+  s.rooms.delete(room.code);
+  s.byShare.delete(room.shareId);
+  try { fs.rmSync(roomDir(room.code), { recursive: true, force: true }); } catch { /* sẽ thử lại lần sau */ }
+}
+
+function sweep() {
+  const s = globalThis.__keBen;
+  if (!s) return;
+  const now = Date.now();
+  for (const room of [...s.rooms.values()]) if (expiresAt(room) < now) destroy(room);
+  for (const [key, b] of s.buckets) if (b.resetAt < now) s.buckets.delete(key);
+  // Thư mục không còn phòng tương ứng (ví dụ ghi dở khi mất điện).
+  try {
+    for (const code of fs.readdirSync(ROOMS_DIR)) if (!s.rooms.has(code)) fs.rmSync(roomDir(code), { recursive: true, force: true });
+  } catch { /* chưa có thư mục dữ liệu */ }
+}
+
+/* ── Giới hạn tần suất ── */
+
+/** Trả về false nếu đã vượt quá `max` lần trong `windowMs`. */
+export function allow(key: string, max: number, windowMs: number): boolean {
+  const s = store();
+  const now = Date.now();
+  let b = s.buckets.get(key);
+  if (!b || b.resetAt < now) { b = { count: 0, resetAt: now + windowMs }; s.buckets.set(key, b); }
+  b.count++;
+  return b.count <= max;
+}
+
+/* ── Phòng và thành viên ── */
+
+export interface Profile { name: string; place: string; }
+
+export function cleanProfile(input: unknown): Profile {
+  const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
+  return { name: clean(o.name, 24), place: clean(o.place, 24) };
+}
+
+function newCode(s: Store): string {
+  for (let tries = 0; tries < 200; tries++) {
+    const code = Array.from({ length: 4 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+    if (!s.rooms.has(code)) return code;
+  }
+  throw new HttpError(503, 'Hệ thống đang quá tải, vui lòng thử lại sau');
+}
+
+function addMember(room: Room, profile: Profile): { token: string; member: Member } {
+  const slot = ([0, 1] as Slot[]).find(x => !room.members.some(m => m.slot === x));
+  if (slot === undefined) throw new HttpError(409, 'Phòng này đã đủ hai người');
+  const token = randomBytes(24).toString('base64url');
+  const member: Member = { slot, tokenHash: sha(token), name: profile.name, place: profile.place, ready: false, beauty: false, mic: false };
+  room.members.push(member);
+  room.members.sort((a, b) => a.slot - b.slot);
+  return { token, member };
+}
+
+export function createRoom(profile: Profile) {
+  const s = store();
+  if (!allow('create', 60, 60_000)) throw new HttpError(429, 'Đang có quá nhiều phòng được tạo, vui lòng thử lại sau một phút');
+  if (s.rooms.size >= MAX_ROOMS) throw new HttpError(503, 'Hệ thống đang quá tải, vui lòng thử lại sau');
+  const now = Date.now();
+  const room: Room = {
+    code: newCode(s), shareId: randomBytes(12).toString('base64url'),
+    createdAt: now, touchedAt: now, lastShotAt: null,
+    phase: 'lobby', frame: 'film', shots: 4, countdown: 3, swapped: false,
+    members: [], session: null, style: { filter: 'none', layout: 'strip', caption: null },
+  };
+  const { token, member } = addMember(room, profile);
+  s.rooms.set(room.code, room);
+  s.byShare.set(room.shareId, room.code);
+  persist(room);
+  return { code: room.code, token, slot: member.slot };
+}
+
+function findRoom(code: string): Room {
+  const room = /^[A-Z0-9]{4}$/.test(code) ? store().rooms.get(code) : undefined;
+  if (!room || expiresAt(room) < Date.now()) throw new HttpError(404, 'Không tìm thấy phòng này. Mã có thể đã hết hạn.');
+  return room;
+}
+
+function memberByToken(room: Room, token: string | null | undefined): Member | undefined {
+  if (!token || token.length > 100) return undefined;
+  const hash = Buffer.from(sha(token));
+  return room.members.find(m => timingSafeEqual(Buffer.from(m.tokenHash), hash));
+}
+
+/** Vào phòng: người cũ quay lại bằng token của mình, người mới chiếm chỗ còn trống. */
+export function joinRoom(code: string, token: string | null, profile: Profile) {
+  // Dò mã phòng bị chặn chung cho cả hệ thống, vì mã chỉ có 4 ký tự.
+  let room: Room;
+  try { room = findRoom(code); } catch (e) {
+    if (!allow('join-miss', 40, 60_000)) throw new HttpError(429, 'Thử sai quá nhiều lần, vui lòng chờ một phút');
+    throw e;
+  }
+  const existing = memberByToken(room, token);
+  if (existing) {
+    if (profile.name) existing.name = profile.name;
+    if (profile.place) existing.place = profile.place;
+    touch(room);
+    return { code: room.code, token: token!, slot: existing.slot };
+  }
+  if (!allow(`join:${code}`, 10, 60_000)) throw new HttpError(429, 'Phòng này đang có quá nhiều lượt vào, vui lòng chờ một phút');
+  const { token: fresh, member } = addMember(room, profile);
+  touch(room);
+  return { code: room.code, token: fresh, slot: member.slot };
+}
+
+export function authorize(code: string, token: string | null): { room: Room; member: Member } {
+  const room = findRoom(code);
+  const member = memberByToken(room, token);
+  if (!member) throw new HttpError(401, 'Bạn không còn ở trong phòng này');
+  return { room, member };
+}
+
+function liveOf(room: Room): Live {
+  const s = store();
+  let live = s.live.get(room.code);
+  if (!live) { live = { streams: [new Set(), new Set()], offlineTimers: [null, null] }; s.live.set(room.code, live); }
+  return live;
+}
+
+const isOnline = (room: Room, slot: Slot) => (store().live.get(room.code)?.streams[slot].size || 0) > 0;
+
+export function publicState(room: Room): RoomState {
+  return {
+    code: room.code, shareId: room.shareId, phase: room.phase, frame: room.frame, shots: room.shots, countdown: room.countdown,
+    swapped: room.swapped, session: room.session, style: room.style, expiresAt: expiresAt(room), now: Date.now(),
+    members: room.members.map(m => ({ slot: m.slot, name: m.name, place: m.place, online: isOnline(room, m.slot), ready: m.ready && isOnline(room, m.slot), beauty: m.beauty, mic: m.mic === true && isOnline(room, m.slot) })),
+  };
+}
+
+function broadcast(room: Room, event = 'state', data?: unknown) {
+  const live = store().live.get(room.code);
+  if (!live) return;
+  const payload = event === 'state' ? publicState(room) : data;
+  live.streams.forEach(set => set.forEach(send => { try { send(event, payload); } catch { /* đã ngắt */ } }));
+}
+
+function sendTo(room: Room, slot: Slot, event: string, data: unknown) {
+  store().live.get(room.code)?.streams[slot].forEach(send => { try { send(event, data); } catch { /* đã ngắt */ } });
+}
+
+function touch(room: Room) {
+  room.touchedAt = Date.now();
+  persist(room);
+  broadcast(room);
+}
+
+/** Mở kênh nhận sự kiện của một thành viên. Trả về hàm hủy. */
+export function subscribe(room: Room, member: Member, send: Send): () => void {
+  const live = liveOf(room);
+  const slot = member.slot;
+  const timer = live.offlineTimers[slot];
+  if (timer) { clearTimeout(timer); live.offlineTimers[slot] = null; }
+  live.streams[slot].add(send);
+  broadcast(room);
+  return () => {
+    live.streams[slot].delete(send);
+    if (live.streams[slot].size > 0) return;
+    live.offlineTimers[slot] = setTimeout(() => {
+      live.offlineTimers[slot] = null;
+      if (live.streams[slot].size > 0 || !store().rooms.has(room.code)) return;
+      member.ready = false;
+      broadcast(room);
+    }, OFFLINE_GRACE_MS);
+  };
+}
+
+/* ── Thao tác trong phòng ── */
+
+const oneOf = <T,>(list: readonly T[], v: unknown): v is T => list.includes(v as T);
+const other = (slot: Slot): Slot => (slot === 0 ? 1 : 0);
+
+export function act(room: Room, member: Member, body: Record<string, unknown>): unknown {
+  const type = body.type;
+  switch (type) {
+    case 'ping':
+      return { now: Date.now() };
+
+    case 'profile': {
+      const p = cleanProfile(body);
+      member.name = p.name; member.place = p.place;
+      touch(room);
+      return;
+    }
+    case 'ready':
+      member.ready = body.ready === true;
+      if (typeof body.beauty === 'boolean') member.beauty = body.beauty;
+      if (typeof body.mic === 'boolean') member.mic = body.mic;
+      broadcast(room);
+      return;
+
+    case 'settings': {
+      if (room.phase !== 'lobby') throw new HttpError(409, 'Không đổi được khi đang chụp');
+      if (oneOf(FRAMES.map(f => f.id), body.frame)) room.frame = body.frame;
+      if (oneOf(SHOT_OPTIONS, body.shots)) room.shots = body.shots;
+      if (oneOf(COUNTDOWN_OPTIONS, body.countdown)) room.countdown = body.countdown;
+      touch(room);
+      return;
+    }
+    case 'swap':
+      room.swapped = !room.swapped;
+      touch(room);
+      return;
+
+    case 'style': {
+      if (oneOf(FILTERS.map(f => f.id), body.filter)) room.style.filter = body.filter as FilterId;
+      if (oneOf(LAYOUTS.map(l => l.id), body.layout)) room.style.layout = body.layout as LayoutId;
+      if (body.caption === null) room.style.caption = null;
+      else if (typeof body.caption === 'string') room.style.caption = body.caption.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 60);
+      touch(room);
+      return;
+    }
+    case 'start': {
+      if (room.phase === 'shooting' && room.session && Date.now() < sessionEnd(room.session)) throw new HttpError(409, 'Đang chụp rồi');
+      const both = room.members.length === 2 && room.members.every(m => m.ready && isOnline(room, m.slot));
+      const partnerHere = room.members.some(m => m.slot !== member.slot && isOnline(room, m.slot));
+      const alone = !both && body.solo === true;
+      if (alone && partnerHere) throw new HttpError(409, 'Người kia đang ở trong phòng, hãy chụp cùng nhau');
+      if (alone && !member.ready) throw new HttpError(409, 'Hãy bật camera trước khi chụp');
+      if (!both && !alone) throw new HttpError(409, 'Cần cả hai người bật camera mới bắt đầu được');
+      if (!allow(`start:${room.code}`, 20, 60_000)) throw new HttpError(429, 'Chụp lại quá nhanh, vui lòng chờ một chút');
+      removePhotos(room);
+      const flags = () => Array.from({ length: room.shots }, () => false);
+      room.session = { id: randomBytes(4).toString('hex'), startAt: Date.now() + LEAD_MS, shots: room.shots, countdown: room.countdown, up: alone ? (member.slot === 0 ? [flags(), []] : [[], flags()]) : [flags(), flags()], ...(alone ? { solo: member.slot } : {}) };
+      room.phase = 'shooting';
+      room.lastShotAt = null;
+      touch(room);
+      return;
+    }
+    case 'view':
+      if (!room.session) throw new HttpError(409, 'Chưa có ảnh nào');
+      if (Date.now() < sessionEnd(room.session)) throw new HttpError(409, 'Chưa chụp xong');
+      room.phase = 'done';
+      touch(room);
+      return;
+
+    case 'retake':
+      if (room.phase === 'shooting' && room.session && Date.now() < sessionEnd(room.session)) throw new HttpError(409, 'Đang chụp dở');
+      room.phase = 'lobby';
+      touch(room);
+      return;
+
+    case 'heart':
+      if (allow(`heart:${room.code}:${member.slot}`, 40, 10_000)) broadcast(room, 'heart', { from: member.slot });
+      return;
+
+    case 'signal': {
+      const data = JSON.stringify(body.data ?? null);
+      if (data.length > 30_000) throw new HttpError(413, 'Dữ liệu quá lớn');
+      sendTo(room, other(member.slot), 'signal', body.data);
+      return;
+    }
+    case 'kick': {
+      if (member.slot !== 0) throw new HttpError(403, 'Chỉ người tạo phòng mới mời người kia ra được');
+      if (room.phase === 'shooting') throw new HttpError(409, 'Không thực hiện được khi đang chụp');
+      removeMember(room, 1);
+      return;
+    }
+    case 'leave':
+      removeMember(room, member.slot);
+      return;
+
+    default:
+      throw new HttpError(400, 'Yêu cầu không hợp lệ');
+  }
+}
+
+function removeMember(room: Room, slot: Slot) {
+  const live = store().live.get(room.code);
+  room.members = room.members.filter(m => m.slot !== slot);
+  if (live) {
+    live.streams[slot].forEach(send => { try { send('removed', {}); } catch { /* đã ngắt */ } });
+    live.streams[slot].clear();
+  }
+  if (room.phase === 'shooting') room.phase = room.session && room.lastShotAt ? 'done' : 'lobby';
+  if (room.members.length === 0 && !room.lastShotAt) { destroy(room); return; }
+  touch(room);
+}
+
+/* ── Ảnh ── */
+
+const PHOTO_NAME = /^([0-9a-f]{8})-([01])-(\d)$/;
+
+function removePhotos(room: Room) {
+  try {
+    for (const f of fs.readdirSync(roomDir(room.code))) if (f.endsWith('.jpg')) fs.unlinkSync(path.join(roomDir(room.code), f));
+  } catch { /* chưa có ảnh */ }
+}
+
+export function saveShot(room: Room, member: Member, index: number, data: Buffer) {
+  const s = room.session;
+  if (!s) throw new HttpError(409, 'Chưa bắt đầu chụp');
+  if (!Number.isInteger(index) || index < 0 || index >= s.shots) throw new HttpError(400, 'Số thứ tự ảnh không hợp lệ');
+  const now = Date.now();
+  if (now < shotTime(s, index) - 3000 || now > sessionEnd(s) + 90_000) throw new HttpError(409, 'Không đúng thời điểm chụp');
+  if (s.solo !== undefined && s.solo !== member.slot) throw new HttpError(409, 'Lượt này chỉ một người chụp');
+  if (s.up[member.slot][index]) throw new HttpError(409, 'Ảnh này đã được gửi');
+  if (data.length < 100 || data.length > MAX_SHOT_BYTES) throw new HttpError(413, 'Ảnh quá lớn');
+  if (!(data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)) throw new HttpError(415, 'Chỉ nhận ảnh JPEG');
+  fs.mkdirSync(roomDir(room.code), { recursive: true });
+  fs.writeFileSync(path.join(roomDir(room.code), `${s.id}-${member.slot}-${index}.jpg`), data);
+  s.up[member.slot][index] = true;
+  room.lastShotAt = now;
+  touch(room);
+}
+
+function roomByShare(shareId: string): Room {
+  const s = store();
+  const code = /^[A-Za-z0-9_-]{16}$/.test(shareId) ? s.byShare.get(shareId) : undefined;
+  const room = code ? s.rooms.get(code) : undefined;
+  if (!room || expiresAt(room) < Date.now()) throw new HttpError(404, 'Dải ảnh này không còn nữa. Ảnh chỉ được lưu 24 giờ.');
+  return room;
+}
+
+export function readPhoto(shareId: string, name: string): Buffer {
+  const room = roomByShare(shareId);
+  const m = name.match(PHOTO_NAME);
+  if (!m || !room.session || m[1] !== room.session.id) throw new HttpError(404, 'Không tìm thấy ảnh');
+  try { return fs.readFileSync(path.join(roomDir(room.code), `${name}.jpg`)); }
+  catch { throw new HttpError(404, 'Không tìm thấy ảnh'); }
+}
+
+export function shareData(shareId: string): ShareData {
+  const room = roomByShare(shareId);
+  const s = room.session;
+  if (!s || !room.lastShotAt) throw new HttpError(404, 'Phòng này chưa có dải ảnh nào');
+  return {
+    shareId: room.shareId, frame: room.frame, swapped: room.swapped, style: room.style,
+    session: { id: s.id, shots: s.shots, up: s.up, startAt: s.startAt, ...(s.solo !== undefined ? { solo: s.solo } : {}) },
+    members: room.members.map(m => ({ slot: m.slot, name: m.name, place: m.place })),
+    expiresAt: expiresAt(room),
+  };
+}

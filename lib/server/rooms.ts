@@ -17,6 +17,12 @@ const SERVERLESS = !!(process.env.VERCEL || process.env.NETLIFY || process.env.A
 const DATA_DIR = process.env.DATA_DIR || (SERVERLESS ? path.join(os.tmpdir(), 'ke-ben') : path.join(process.cwd(), 'data'));
 /** Ảnh không ghi được xuống đĩa thì giữ tạm trong bộ nhớ, để một ổ đĩa hỏng hay chỉ-đọc không làm mất ảnh vừa chụp. */
 const memoryPhotos = (): Map<string, Buffer> => ((globalThis as { __keBenPhotos?: Map<string, Buffer> }).__keBenPhotos ||= new Map());
+const MISSING_PHOTO = 'Không tìm thấy ảnh';
+function keepPhoto(key: string, data: Buffer) {
+  const m = memoryPhotos();
+  m.set(key, data);
+  while (m.size > 240) m.delete(m.keys().next().value as string);      // máy sống lâu không giữ ảnh mãi
+}
 const dropMemoryPhotos = (code: string) => { const m = memoryPhotos(); for (const k of [...m.keys()]) if (k.startsWith(code + '/')) m.delete(k); };
 const ROOMS_DIR = path.join(DATA_DIR, 'rooms');
 
@@ -83,7 +89,7 @@ function store(): Store {
   const s = globalThis.__keBen;
   if (!s.loaded) {
     s.loaded = true;
-    loadFromDisk(s);
+    if (!SHARED) loadFromDisk(s);
     s.sweeper = setInterval(sweep, 5 * 60 * 1000);
     s.sweeper.unref?.();
   }
@@ -91,6 +97,220 @@ function store(): Store {
 }
 
 const roomDir = (code: string) => path.join(ROOMS_DIR, code);
+
+/* ── Kho chung (Redis qua REST, ví dụ Upstash) ──
+ * Trên Vercel / Netlify mỗi yêu cầu có thể rơi vào một máy khác nhau, nên phòng không thể chỉ nằm trong bộ nhớ một máy.
+ * Có khoá Redis thì phòng, ảnh, trạng thái "đang mở trang" và các sự kiện gửi cho nhau đều đi qua kho chung;
+ * không có thì mọi thứ chạy trong một máy như trước.
+ */
+const REDIS_URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
+const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+export const SHARED = !!(REDIS_URL && REDIS_TOKEN);
+
+type Cmd = (string | number)[];
+async function redis(cmds: Cmd[]): Promise<unknown[]> {
+  const res = await fetch(`${REDIS_URL}/pipeline`, {
+    method: 'POST', cache: 'no-store',
+    headers: { Authorization: `Bearer ${REDIS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(cmds),
+  });
+  if (!res.ok) throw new Error(`Kho chung trả về ${res.status}`);
+  const out = (await res.json()) as { result?: unknown; error?: string }[];
+  return out.map(o => { if (o.error) throw new Error(o.error); return o.result; });
+}
+
+const K = {
+  room: (code: string) => `kb:room:${code}`,
+  rev: (code: string) => `kb:rev:${code}`,
+  lock: (code: string) => `kb:lock:${code}`,
+  on: (code: string, slot: number) => `kb:on:${code}:${slot}`,
+  ev: (code: string, slot: number) => `kb:ev:${code}:${slot}`,
+  share: (id: string) => `kb:share:${id}`,
+  photo: (code: string, name: string) => `kb:photo:${code}:${name}`,
+};
+
+/** Việc đang chờ ghi lên kho chung của lượt xử lý hiện tại. Mỗi máy chỉ chạy một lượt một lúc (xem `serial`). */
+const pending = { dirty: new Set<string>(), gone: new Set<string>(), out: [] as Cmd[] };
+const remoteOnline = new Map<string, [boolean, boolean]>();
+const pulledAt = new Map<string, number>();
+
+let chain: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = chain.then(fn, fn);
+  chain = run.catch(() => {});
+  return run;
+}
+
+const ttlOf = (room: Room) => Math.max(60, Math.ceil((expiresAt(room) - Date.now()) / 1000));
+
+function forgetLocal(code: string) {
+  const s = store();
+  const old = s.rooms.get(code);
+  if (old) s.byShare.delete(old.shareId);
+  s.rooms.delete(code);
+  remoteOnline.delete(code);
+}
+
+/** Lấy bản mới nhất của phòng từ kho chung về máy này. */
+async function pull(code: string) {
+  if (!/^[A-Z0-9]{4}$/.test(code)) return;
+  const [json, on0, on1] = await redis([['GET', K.room(code)], ['EXISTS', K.on(code, 0)], ['EXISTS', K.on(code, 1)]]);
+  pulledAt.set(code, Date.now());
+  if (typeof json !== 'string' && !(json && typeof json === 'object')) { forgetLocal(code); return; }
+  const room = (typeof json === 'string' ? JSON.parse(json) : json) as Room;
+  const s = store();
+  s.rooms.set(code, room);
+  s.byShare.set(room.shareId, code);
+  remoteOnline.set(code, [!!on0, !!on1]);
+}
+
+async function flush() {
+  const s = store();
+  const cmds: Cmd[] = [];
+  for (const code of pending.gone) cmds.push(['DEL', K.room(code)], ['INCR', K.rev(code)], ['EXPIRE', K.rev(code), 600]);
+  for (const code of pending.dirty) {
+    const room = s.rooms.get(code);
+    if (!room || pending.gone.has(code)) continue;
+    const ttl = ttlOf(room);
+    cmds.push(['SET', K.room(code), JSON.stringify(room), 'EX', ttl], ['SET', K.share(room.shareId), code, 'EX', ttl], ['INCR', K.rev(code)], ['EXPIRE', K.rev(code), ttl]);
+  }
+  cmds.push(...pending.out);
+  pending.dirty.clear(); pending.gone.clear(); pending.out = [];
+  if (cmds.length) await redis(cmds);
+}
+
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Chạy một việc trên phòng. Có kho chung thì: lấy bản mới nhất về, chạy, rồi ghi thay đổi lên.
+ * - 'write': giữ khoá của phòng trong lúc chạy để hai máy không ghi đè lên nhau (vào phòng, bắt đầu chụp, gửi ảnh…).
+ * - 'read': luôn lấy bản mới nhất, không khoá.
+ * - 'light': việc lặt vặt gửi liên tục (tín hiệu video, hình dự phòng, tim): dùng lại bản vừa lấy trong vài giây.
+ */
+export async function withRoom<T>(code: string, fn: () => T, mode: 'write' | 'read' | 'light' = 'write'): Promise<T> {
+  if (!SHARED) return fn();
+  return serial(async () => {
+    let locked = false;
+    if (mode === 'write') {
+      for (let i = 0; i < 40 && !locked; i++) {
+        locked = (await redis([['SET', K.lock(code), '1', 'NX', 'PX', 4000]]))[0] === 'OK';
+        if (!locked) await wait(75);
+      }
+    }
+    try {
+      if (mode !== 'light' || Date.now() - (pulledAt.get(code) || 0) > 3000) await pull(code);
+      pending.dirty.clear(); pending.gone.clear(); pending.out = [];
+      let out: T;
+      try { out = fn(); } catch (e) {
+        // Bản đang giữ có thể cũ vài giây (người kia vừa vào phòng ở máy khác): lấy bản mới rồi thử lại một lần.
+        if (mode !== 'light' || !(e instanceof HttpError) || (e.status !== 401 && e.status !== 404)) throw e;
+        await pull(code);
+        pending.dirty.clear(); pending.gone.clear(); pending.out = [];
+        out = fn();
+      }
+      await flush();
+      return out;
+    } finally {
+      pending.dirty.clear(); pending.gone.clear(); pending.out = [];
+      if (locked) await redis([['DEL', K.lock(code)]]).catch(() => {});
+    }
+  });
+}
+
+/** Tạo phòng khi có kho chung: mã phòng phải chưa có ở bất kỳ máy nào. */
+export async function createRoomAnywhere(profile: Profile) {
+  if (!SHARED) return createRoom(profile);
+  return serial(async () => {
+    for (let tries = 0; tries < 6; tries++) {
+      pending.dirty.clear(); pending.gone.clear(); pending.out = [];
+      const out = createRoom(profile);
+      const room = store().rooms.get(out.code)!;
+      const ttl = ttlOf(room);
+      const [ok] = await redis([['SET', K.room(room.code), JSON.stringify(room), 'EX', ttl, 'NX']]);
+      pending.dirty.clear();
+      if (ok === 'OK') {
+        await redis([['SET', K.share(room.shareId), room.code, 'EX', ttl], ['INCR', K.rev(room.code)], ['EXPIRE', K.rev(room.code), ttl]]);
+        pulledAt.set(room.code, Date.now());
+        return out;
+      }
+      forgetLocal(out.code);        // mã này máy khác đã dùng: thử mã khác
+    }
+    throw new HttpError(503, 'Hệ thống đang quá tải, vui lòng thử lại sau');
+  });
+}
+
+/** Tìm mã phòng theo mã chia sẻ, kể cả khi máy này chưa từng thấy phòng đó. */
+async function codeOfShare(shareId: string): Promise<string> {
+  if (!SHARED || !/^[A-Za-z0-9_-]{16}$/.test(shareId)) return '';
+  const [code] = await redis([['GET', K.share(shareId)]]);
+  return typeof code === 'string' ? code : '';
+}
+
+export async function shareDataAnywhere(shareId: string): Promise<ShareData> {
+  if (!SHARED) return shareData(shareId);
+  return withRoom(await codeOfShare(shareId), () => shareData(shareId), 'read');
+}
+
+export async function readPhotoAnywhere(shareId: string, name: string): Promise<Buffer> {
+  if (!SHARED) return readPhoto(shareId, name);
+  const code = await codeOfShare(shareId);
+  const local = await withRoom(code, () => { try { return readPhoto(shareId, name); } catch (e) { if (e instanceof HttpError && e.message === MISSING_PHOTO && store().byShare.get(shareId) === code && PHOTO_NAME.test(name)) return null; throw e; } }, 'light');
+  if (local) return local;
+  const room = store().rooms.get(code);
+  if (!room?.session || name.slice(0, 8) !== room.session.id) throw new HttpError(404, MISSING_PHOTO);
+  const [data] = await redis([['GET', K.photo(code, `${name}.jpg`)]]);
+  if (typeof data !== 'string') throw new HttpError(404, MISSING_PHOTO);
+  const buf = Buffer.from(data, 'base64');
+  keepPhoto(`${code}/${name}.jpg`, buf);
+  return buf;
+}
+
+/**
+ * Kênh sự kiện khi có kho chung: mỗi giây hỏi kho xem phòng có gì mới và có gì gửi riêng cho mình không.
+ * Trả về hàm dừng.
+ */
+export function watch(code: string, slot: Slot, send: Send): () => void {
+  let stopped = false, lastRev = '', lastState = '', beatAt = 0, checkedAt = 0, first = true;
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const now = Date.now();
+      const cmds: Cmd[] = [['GET', K.rev(code)], ['LPOP', K.ev(code, slot), 30]];
+      if (now - beatAt > 5000) { cmds.push(['SET', K.on(code, slot), '1', 'EX', 14]); beatAt = now; }
+      if (first) cmds.push(['INCR', K.rev(code)], ['EXPIRE', K.rev(code), 6 * 3600]);   // báo cho người kia biết mình vừa vào
+      const [rev, events] = await redis(cmds);
+      const revNow = first ? '' : String(rev ?? '');
+      first = false;
+      for (const raw of Array.isArray(events) ? events : []) {
+        try {
+          const ev = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { e: string; d: unknown };
+          send(ev.e, ev.d);
+          if (ev.e === 'removed') { stopped = true; return; }
+        } catch { /* gói hỏng */ }
+      }
+      // Phòng đổi thì gửi trạng thái mới; vài giây cũng xem lại một lần để biết người kia còn mở trang không.
+      if (revNow !== lastRev || now - checkedAt > 5000) {
+        checkedAt = now;
+        const view = await withRoom(code, () => {
+          const room = store().rooms.get(code);
+          if (!room || expiresAt(room) < Date.now()) return 'closed' as const;
+          if (!room.members.some(m => m.slot === slot)) return 'removed' as const;
+          return publicState(room);
+        }, 'read');
+        if (stopped) return;
+        if (view === 'closed' || view === 'removed') { stopped = true; send(view, {}); return; }
+        const key = JSON.stringify({ ...view, now: 0 });
+        if (key !== lastState) { lastState = key; send('state', view); }
+        lastRev = revNow || String((await redis([['GET', K.rev(code)]]))[0] ?? '');
+      }
+    } catch (e) {
+      console.error('[rooms] Không đọc được kho chung', code, e);
+    }
+    if (!stopped) setTimeout(tick, 1000);
+  };
+  tick();
+  return () => { stopped = true; };
+}
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 function loadFromDisk(s: Store) {
@@ -111,6 +331,7 @@ function loadFromDisk(s: Store) {
 }
 
 function persist(room: Room) {
+  if (SHARED) { pending.dirty.add(room.code); return; }
   try {
     fs.mkdirSync(roomDir(room.code), { recursive: true });
     const tmp = path.join(roomDir(room.code), 'room.json.tmp');
@@ -134,6 +355,7 @@ function destroy(room: Room) {
   s.rooms.delete(room.code);
   s.byShare.delete(room.shareId);
   dropMemoryPhotos(room.code);
+  if (SHARED) { pending.gone.add(room.code); remoteOnline.delete(room.code); return; }
   try { fs.rmSync(roomDir(room.code), { recursive: true, force: true }); } catch { /* sẽ thử lại lần sau */ }
 }
 
@@ -141,8 +363,9 @@ function sweep() {
   const s = globalThis.__keBen;
   if (!s) return;
   const now = Date.now();
-  for (const room of [...s.rooms.values()]) if (expiresAt(room) < now) destroy(room);
+  for (const room of [...s.rooms.values()]) if (expiresAt(room) < now) { if (SHARED) forgetLocal(room.code); else destroy(room); }   // kho chung tự hết hạn
   for (const [key, b] of s.buckets) if (b.resetAt < now) s.buckets.delete(key);
+  if (SHARED) return;
   // Thư mục không còn phòng tương ứng (ví dụ ghi dở khi mất điện).
   try {
     for (const code of fs.readdirSync(ROOMS_DIR)) if (!s.rooms.has(code)) fs.rmSync(roomDir(code), { recursive: true, force: true });
@@ -254,7 +477,10 @@ function liveOf(room: Room): Live {
   return live;
 }
 
-const isOnline = (room: Room, slot: Slot) => (store().live.get(room.code)?.streams[slot].size || 0) > 0;
+const isOnline = (room: Room, slot: Slot) => (SHARED ? !!remoteOnline.get(room.code)?.[slot] : (store().live.get(room.code)?.streams[slot].size || 0) > 0);
+const queueEvent = (code: string, slot: Slot, event: string, data: unknown) => {
+  pending.out.push(['RPUSH', K.ev(code, slot), JSON.stringify({ e: event, d: data })], ['LTRIM', K.ev(code, slot), -40, -1], ['EXPIRE', K.ev(code, slot), 30]);
+};
 
 /** Phòng tạo từ bản cũ có thể chưa có hiệu ứng và nhãn dán. */
 const styleOf = (room: Room): ResultStyle => ({ ...room.style, effects: room.style.effects || [], stickers: room.style.stickers || [] });
@@ -268,6 +494,11 @@ export function publicState(room: Room): RoomState {
 }
 
 function broadcast(room: Room, event = 'state', data?: unknown) {
+  if (SHARED) {
+    if (event === 'state') pending.dirty.add(room.code);      // các máy khác thấy phòng đổi sẽ tự gửi trạng thái mới
+    else ([0, 1] as Slot[]).forEach(slot => queueEvent(room.code, slot, event, data));
+    return;
+  }
   const live = store().live.get(room.code);
   if (!live) return;
   const payload = event === 'state' ? publicState(room) : data;
@@ -275,6 +506,7 @@ function broadcast(room: Room, event = 'state', data?: unknown) {
 }
 
 function sendTo(room: Room, slot: Slot, event: string, data: unknown) {
+  if (SHARED) { queueEvent(room.code, slot, event, data); return; }
   store().live.get(room.code)?.streams[slot].forEach(send => { try { send(event, data); } catch { /* đã ngắt */ } });
 }
 
@@ -431,6 +663,7 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
 function removeMember(room: Room, slot: Slot) {
   const live = store().live.get(room.code);
   room.members = room.members.filter(m => m.slot !== slot);
+  if (SHARED) { queueEvent(room.code, slot, 'removed', {}); pending.out.push(['DEL', K.on(room.code, slot)]); }
   if (live) {
     live.streams[slot].forEach(send => { try { send('removed', {}); } catch { /* đã ngắt */ } });
     live.streams[slot].clear();
@@ -462,12 +695,15 @@ export function saveShot(room: Room, member: Member, index: number, data: Buffer
   if (data.length < 100 || data.length > MAX_SHOT_BYTES) throw new HttpError(413, 'Ảnh quá lớn');
   if (!(data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)) throw new HttpError(415, 'Chỉ nhận ảnh JPEG');
   const name = `${s.id}-${member.slot}-${index}.jpg`;
-  try {
+  if (SHARED) {
+    keepPhoto(`${room.code}/${name}`, data);
+    pending.out.push(['SET', K.photo(room.code, name), data.toString('base64'), 'EX', Math.ceil(PHOTO_TTL_MS / 1000)]);
+  } else try {
     fs.mkdirSync(roomDir(room.code), { recursive: true });
     fs.writeFileSync(path.join(roomDir(room.code), name), data);
   } catch (e) {
     console.error('[rooms] Không ghi được ảnh xuống đĩa, giữ trong bộ nhớ', room.code, e);
-    memoryPhotos().set(`${room.code}/${name}`, data);
+    keepPhoto(`${room.code}/${name}`, data);
   }
   s.up[member.slot][index] = true;
   room.lastShotAt = now;
@@ -485,11 +721,11 @@ function roomByShare(shareId: string): Room {
 export function readPhoto(shareId: string, name: string): Buffer {
   const room = roomByShare(shareId);
   const m = name.match(PHOTO_NAME);
-  if (!m || !room.session || m[1] !== room.session.id) throw new HttpError(404, 'Không tìm thấy ảnh');
+  if (!m || !room.session || m[1] !== room.session.id) throw new HttpError(404, 'Ảnh này thuộc lượt chụp cũ');
   const kept = memoryPhotos().get(`${room.code}/${name}.jpg`);
   if (kept) return kept;
   try { return fs.readFileSync(path.join(roomDir(room.code), `${name}.jpg`)); }
-  catch { throw new HttpError(404, 'Không tìm thấy ảnh'); }
+  catch { throw new HttpError(404, MISSING_PHOTO); }
 }
 
 export function shareData(shareId: string): ShareData {

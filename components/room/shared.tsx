@@ -220,7 +220,7 @@ export const FramePicker = memo(function FramePicker({ frame, act, className = "
       {FRAMES.map(f => (
         <button key={f.id} type="button" role="radio" aria-checked={frame === f.id}
           className={`frame-option flex ${sample ? "w-[150px]" : "w-[132px]"} flex-none snap-start flex-col items-stretch gap-2 rounded-[4px] border-[1.5px] bg-white px-[10px] pt-[10px] pb-2 text-center text-[0.9rem] hover:border-ink ${frame === f.id ? "is-on border-ink font-bold shadow-[inset_0_0_0_1.5px_var(--color-ink)]" : "border-line font-medium"}`} onClick={() => act({ type: "settings", frame: f.id })}>
-          <FrameThumb frame={f.id} shots={2} width={sample ? 360 : 300} sample={sample} className={`${sample ? "h-[176px]" : "h-[132px]"} w-full rounded-[2px] bg-paper object-contain`} />
+          <FrameThumb frame={f.id} shots={2} width={sample ? 280 : 300} sample={sample} className={`${sample ? "h-[176px]" : "h-[132px]"} w-full rounded-[2px] bg-paper object-contain`} />
           {f.name}
         </button>
       ))}

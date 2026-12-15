@@ -1,5 +1,5 @@
 import { route, jsonBody, upper } from '@/lib/server/http';
-import { joinRoom, cleanProfile } from '@/lib/server/rooms';
+import { joinRoom, cleanProfile, withRoom } from '@/lib/server/rooms';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +12,8 @@ function iceServers(): RTCIceServer[] {
   return [{ urls: 'stun:stun.l.google.com:19302' }];
 }
 
-export const POST = route<{ code: string }>(async ({ req, params, token }) => ({
-  ...joinRoom(upper(params.code), token, cleanProfile(await jsonBody(req))),
-  ice: iceServers(),
-}));
+export const POST = route<{ code: string }>(async ({ req, params, token }) => {
+  const code = upper(params.code);
+  const profile = cleanProfile(await jsonBody(req));
+  return { ...(await withRoom(code, () => joinRoom(code, token, profile))), ice: iceServers() };
+});

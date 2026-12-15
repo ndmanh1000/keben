@@ -1,11 +1,12 @@
 import { route, upper } from '@/lib/server/http';
-import { authorize, subscribe, publicState } from '@/lib/server/rooms';
+import { authorize, subscribe, publicState, withRoom, watch, SHARED } from '@/lib/server/rooms';
 
 export const dynamic = 'force-dynamic';
 
 /** Kênh sự kiện một chiều (SSE): trạng thái phòng, tín hiệu kết nối video, thả tim. */
-export const GET = route<{ code: string }>(({ req, params, token }) => {
-  const { room, member } = authorize(upper(params.code), token);
+export const GET = route<{ code: string }>(async ({ req, params, token }) => {
+  const code = upper(params.code);
+  const { room, member } = await withRoom(code, () => authorize(code, token), 'read');
   const encoder = new TextEncoder();
   let cleanup = () => {};
 
@@ -17,7 +18,8 @@ export const GET = route<{ code: string }>(({ req, params, token }) => {
         write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
         if (event === 'removed' || event === 'closed') close();
       };
-      const unsubscribe = subscribe(room, member, send);
+      // Có kho chung: hỏi kho mỗi giây (máy nào cũng trả lời được). Không có: nhận thẳng từ bộ nhớ máy này.
+      const unsubscribe = SHARED ? watch(code, member.slot, send) : subscribe(room, member, send);
       const beat = setInterval(() => write(': giữ kết nối\n\n'), 20_000);
       function close() {
         if (!open) return;
@@ -28,7 +30,7 @@ export const GET = route<{ code: string }>(({ req, params, token }) => {
       }
       cleanup = close;
       req.signal.addEventListener('abort', close);
-      send('state', publicState(room));
+      if (!SHARED) send('state', publicState(room));
     },
     cancel() { cleanup(); },
   });

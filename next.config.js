@@ -17,6 +17,8 @@ const csp = [
 
 const nextConfig = {
   poweredByHeader: false,
+  // Cho phép chạy thêm một bản thử song song với bản đang mở (mỗi bản một thư mục dựng riêng).
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   turbopack: { root: __dirname },
   agentRules: false,
   experimental: { agentUpgrade: false },

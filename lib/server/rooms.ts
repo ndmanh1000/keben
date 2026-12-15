@@ -270,7 +270,7 @@ export async function readPhotoAnywhere(shareId: string, name: string): Promise<
  * Trả về hàm dừng.
  */
 export function watch(code: string, slot: Slot, send: Send): () => void {
-  let stopped = false, lastRev = '', lastState = '', beatAt = 0, checkedAt = 0, first = true;
+  let stopped = false, lastRev = '', lastState = '', beatAt = 0, checkedAt = 0, first = true, frameAt = 0;
   const tick = async () => {
     if (stopped) return;
     try {
@@ -281,9 +281,16 @@ export function watch(code: string, slot: Slot, send: Send): () => void {
       const [rev, events] = await redis(cmds);
       const revNow = first ? '' : String(rev ?? '');
       first = false;
-      for (const raw of Array.isArray(events) ? events : []) {
+      const list = Array.isArray(events) ? events : [];
+      // Hình dự phòng dồn lại trong lúc chờ thì chỉ khung mới nhất còn ý nghĩa.
+      let lastFrame = -1;
+      const parsed = list.map((raw, i) => {
+        try { const ev = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { e: string; d: unknown }; if (ev.e === 'frame') lastFrame = i; return ev; } catch { return null; }
+      });
+      if (lastFrame >= 0) frameAt = now;
+      for (const [i, ev] of parsed.entries()) {
         try {
-          const ev = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { e: string; d: unknown };
+          if (!ev || (ev.e === 'frame' && i !== lastFrame)) continue;
           send(ev.e, ev.d);
           if (ev.e === 'removed') { stopped = true; return; }
         } catch { /* gói hỏng */ }
@@ -306,7 +313,8 @@ export function watch(code: string, slot: Slot, send: Send): () => void {
     } catch (e) {
       console.error('[rooms] Không đọc được kho chung', code, e);
     }
-    if (!stopped) setTimeout(tick, 1000);
+    // Đang chuyển hình dự phòng thì hỏi kho dày hơn để hình bớt giật; bình thường mỗi giây một lần.
+    if (!stopped) setTimeout(tick, Date.now() - frameAt < 3000 ? 300 : 1000);
   };
   tick();
   return () => { stopped = true; };

@@ -157,10 +157,23 @@ export default function Room({ code }: { code: string }) {
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    el.srcObject = peer.remote;
-    if (peer.remote?.getAudioTracks().length) el.play().then(() => setSoundBlocked(false)).catch(() => setSoundBlocked(true));
-    else setSoundBlocked(false);
+    // Chỉ đưa phần tiếng vào thẻ audio, và chỉ gắn lại khi đường tiếng thật sự đổi: gắn lại giữa chừng
+    // (lúc hình tới sau tiếng) làm iPhone ngắt tiếng đang phát.
+    const track = peer.remote?.getAudioTracks()[0] || null;
+    const current = (el.srcObject as MediaStream | null)?.getAudioTracks()[0] || null;
+    if (track !== current) el.srcObject = track ? new MediaStream([track]) : null;
+    if (!track) { setSoundBlocked(false); return; }
+    el.muted = false; el.volume = 1;
+    el.play().then(() => setSoundBlocked(false)).catch(e => { if ((e as DOMException)?.name !== "AbortError") setSoundBlocked(true); });
   }, [peer.remote]);
+  /* Hai máy không nối trực tiếp được thì chỉ có hình dự phòng, không có tiếng: nói rõ để khỏi tưởng micro hỏng. */
+  const voiceWaiting = room.status === "ok" && room.connected && !!partner?.online && peer.state !== "connected";
+  const [noVoice, setNoVoice] = useState(false);
+  useEffect(() => {
+    if (!voiceWaiting) { setNoVoice(false); return; }
+    const timer = setTimeout(() => setNoVoice(true), 12_000);
+    return () => clearTimeout(timer);
+  }, [voiceWaiting]);
   /* Bị chặn tự phát tiếng thì lần chạm đầu tiên vào trang sẽ mở tiếng luôn, không cần tìm đúng nút. */
   useEffect(() => {
     if (!soundBlocked) return;
@@ -232,7 +245,7 @@ export default function Room({ code }: { code: string }) {
   const media = (
     <>
       <video ref={captureRef} className="capture-video pointer-events-none fixed bottom-0 left-0 size-0.5 opacity-0" playsInline muted autoPlay aria-hidden />
-      <audio ref={audioRef} autoPlay />
+      <audio ref={audioRef} autoPlay playsInline />
     </>
   );
   if (room.status !== "ok") return <>{media}<StatusScreen status={room.status} message={room.message} /></>;
@@ -247,6 +260,9 @@ export default function Room({ code }: { code: string }) {
       {ctx.state.phase === "done" && <Result ctx={ctx} />}
 
       {!room.connected && <div className={`banner ${FLOATY} top-[14px] bg-ink`} role="status"><Spinner /> Mất kết nối, đang nối lại…</div>}
+      {noVoice && !soundBlocked && room.connected && (
+        <div className={`banner ${FLOATY} top-16 bg-ink`} role="status"><Icon name="micOff" size={18} /> Mạng của hai máy chưa cho nối tiếng trực tiếp. Thử đổi sang Wi-Fi.</div>
+      )}
       {soundBlocked && (
         <button type="button" className={`banner banner-btn ${FLOATY} top-16 bg-red font-bold`} onClick={() => audioRef.current?.play().then(() => setSoundBlocked(false)).catch(() => {})}>
           <Icon name="mic" size={18} /> Nhấn để nghe tiếng {partner?.name || "người ấy"}

@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { COUNTDOWN_OPTIONS, FRAMES, SHOT_OPTIONS, formatCode } from "@/lib/shared";
+import { COUNTDOWN_OPTIONS, FRAMES, SHOT_OPTIONS, formatCode, type FrameId } from "@/lib/shared";
 import { Chips, Icon, Logo, btn, PAGE, TOPBAR, OPTION_TITLE, chip } from "../ui";
 import FrameThumb from "../FrameThumb";
 import { NO_BEAUTY, hasBeauty, loadFaceModel, needsFace, type Beauty } from "@/lib/client/beauty";
@@ -21,11 +21,12 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-const CONTROL = "control inline-flex items-center gap-2 rounded-[4px] px-[10px] py-2 font-medium not-disabled:hover:bg-paper disabled:text-faint max-md:px-2 max-md:text-[0.9rem] max-xs:justify-start";
+/* Trên điện thoại: ba ô bằng nhau ngay dưới camera, dễ bấm bằng ngón cái. */
+const CONTROL = "control inline-flex items-center gap-2 rounded-[4px] px-[10px] py-2 font-medium not-disabled:hover:bg-paper disabled:text-faint max-md:px-2 max-md:text-[0.9rem] max-xs:justify-start dock:min-h-11 dock:justify-center! dock:bg-paper dock:text-[0.88rem]";
 const TILE_BTN = "absolute top-[10px] right-[10px] z-3 inline-flex items-center rounded-[2px] bg-white px-[9px] py-1.5 text-[0.8rem] font-semibold hover:bg-yellow pointer-coarse:min-h-[38px] pointer-coarse:min-w-[38px] pointer-coarse:justify-center";
 const APP_BTN = "rounded-[4px] border-[1.5px] border-ink bg-transparent px-1 py-2 text-[0.86rem] font-semibold hover:bg-ink hover:text-white";
 /* Thanh kéo: rãnh mảnh, núm tròn viền trắng. */
-const RANGE = "h-[22px] w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-[2px] [&::-webkit-slider-runnable-track]:bg-line [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-[2px] [&::-moz-range-track]:bg-line [&::-webkit-slider-thumb]:-mt-[7px] [&::-webkit-slider-thumb]:size-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-[3px] [&::-webkit-slider-thumb]:border-solid [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-ink [&::-webkit-slider-thumb]:shadow-[0_0_0_1.5px_var(--color-ink)] [&::-moz-range-thumb]:size-[14px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-[3px] [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-ink [&::-moz-range-thumb]:shadow-[0_0_0_1.5px_var(--color-ink)]";
+const RANGE = "h-[22px] w-full pointer-coarse:h-8 cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-[2px] [&::-webkit-slider-runnable-track]:bg-line [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-[2px] [&::-moz-range-track]:bg-line [&::-webkit-slider-thumb]:-mt-[7px] [&::-webkit-slider-thumb]:size-[18px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-[3px] [&::-webkit-slider-thumb]:border-solid [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-ink [&::-webkit-slider-thumb]:shadow-[0_0_0_1.5px_var(--color-ink)] [&::-moz-range-thumb]:size-[14px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-[3px] [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-ink [&::-moz-range-thumb]:shadow-[0_0_0_1.5px_var(--color-ink)]";
 
 export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   const { state, partner, prefs, setPrefs, act, notify, camera } = ctx;
@@ -75,15 +76,15 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   else if (partner && camera.state !== "live") hint = "Hãy bật camera của bạn";
 
   return (
-    <div className={PAGE}>
-      <header className={TOPBAR}>
+    <div className={`${PAGE} dock:pb-[132px]!`}>
+      <header className={`${TOPBAR} dock:static! dock:mb-2!`}>
         <Logo />
         <span className="text-[0.92rem]">Phòng {formatCode(state.code)}</span>
       </header>
 
       <main className="lobby grid grid-cols-[minmax(0,1fr)_330px] items-start gap-8 max-lg:flex max-lg:flex-col max-lg:items-stretch max-lg:gap-5 short:grid! short:grid-cols-[minmax(0,1fr)_minmax(230px,36%)]! short:items-start! short:gap-[18px]!">
         <section className="lobby-main max-lg:contents short:block!">
-          <div className="tiles grid grid-cols-2 gap-[10px] max-lg:order-1 max-md:gap-1.5">
+          <div className="tiles grid grid-cols-2 gap-[10px] max-lg:order-1 max-md:gap-1.5 dock:sticky dock:top-0 dock:z-20 dock:bg-white dock:py-2">
             {[left, right].map((slot, i) => {
               const isMe = slot === ctx.slot;
               if (!isMe && !partner) {
@@ -107,7 +108,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
             })}
           </div>
 
-          <div className="controls mt-3 mb-7 -ml-[10px] flex flex-wrap gap-x-1.5 gap-y-1 max-lg:order-2 max-lg:-mt-[10px] max-lg:-mb-1.5 max-xs:-ml-2 max-xs:grid max-xs:grid-cols-2 max-xs:gap-x-1 max-xs:gap-y-0.5 short:mt-2! short:mb-[14px]! short:-ml-2!">
+          <div className="controls mt-3 mb-7 -ml-[10px] flex flex-wrap gap-x-1.5 gap-y-1 max-lg:order-2 max-lg:-mt-[10px] max-lg:-mb-1.5 max-xs:-ml-2 max-xs:grid max-xs:grid-cols-2 max-xs:gap-x-1 max-xs:gap-y-0.5 short:mt-2! short:mb-[14px]! short:-ml-2! dock:m-0! dock:-mt-3! dock:grid! dock:grid-cols-3! dock:gap-1.5!">
             <button type="button" className={`${CONTROL} ${prefs.mic && camera.hasMic ? "" : "is-off text-red-dark"}`} disabled={!camera.hasMic} aria-pressed={prefs.mic}
               onClick={() => setPrefs({ mic: !prefs.mic })} title={camera.hasMic ? undefined : "Chưa có quyền dùng micro"}>
               <Icon name={prefs.mic && camera.hasMic ? "mic" : "micOff"} /> Micro
@@ -118,7 +119,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
             <button type="button" className={`${CONTROL} ${beautyOn ? "is-active bg-yellow" : ""}`} aria-expanded={beautyOpen} onClick={() => setBeautyOpen(o => !o)}>
               <Icon name="star" /> Làm đẹp
             </button>
-            <button type="button" className={CONTROL} disabled title="Tính năng đang được hoàn thiện">
+            <button type="button" className={`${CONTROL} dock:hidden!`} disabled title="Tính năng đang được hoàn thiện">
               <Icon name="image" /> Xoá phông <span className="soon rounded-[2px] border border-current px-[5px] py-px text-[0.68rem]">Sắp có</span>
             </button>
           </div>
@@ -129,19 +130,11 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
             <h2 className="text-[1.05rem] font-bold">Chọn khung ảnh</h2>
             <span className="text-[0.88rem] text-muted">Người kia sẽ thấy lựa chọn của bạn</span>
           </div>
-          <div className="frames flex snap-x snap-proximity gap-[10px] overflow-x-auto px-0.5 pt-0.5 pb-3 max-lg:order-5" role="radiogroup" aria-label="Khung ảnh">
-            {FRAMES.map(f => (
-              <button key={f.id} type="button" role="radio" aria-checked={state.frame === f.id}
-                className={`frame-option flex w-[132px] flex-none snap-start flex-col items-stretch gap-2 rounded-[4px] border-[1.5px] bg-white px-[10px] pt-[10px] pb-2 text-center text-[0.9rem] hover:border-ink ${state.frame === f.id ? "is-on border-ink font-bold shadow-[inset_0_0_0_1.5px_var(--color-ink)]" : "border-line font-medium"}`} onClick={() => act({ type: "settings", frame: f.id })}>
-                <FrameThumb frame={f.id} shots={2} width={300} className="h-[118px] w-full bg-paper object-cover object-top shadow-[0_0_0_1px_rgba(0,0,0,0.08)]" />
-                {f.name}
-              </button>
-            ))}
-          </div>
+          <FramePicker frame={state.frame} act={act} />
         </section>
 
         <aside className="lobby-side flex flex-col gap-5 max-lg:contents short:flex! short:gap-[14px]!">
-          <div className="invite rounded-[6px] bg-yellow text-ink animate-[up_0.45s_0.12s_cubic-bezier(0.2,0.7,0.2,1)_both] max-lg:order-3">
+          <div className={`invite rounded-[6px] bg-yellow text-ink animate-[up_0.45s_0.12s_cubic-bezier(0.2,0.7,0.2,1)_both] ${partner ? "max-lg:order-6 short:order-none!" : "max-lg:order-3"}`}>
             <div className="px-[22px] pt-5 pb-[14px]">
               <h2 className="mb-3 text-[1.05rem] font-bold">{partner ? `${partner.name || "Người ấy"} đã vào phòng` : "Mời người ấy"}</h2>
               <span className="block text-[0.74rem] tracking-[0.06em] uppercase">Mã phòng</span>
@@ -171,14 +164,17 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
               options={COUNTDOWN_OPTIONS.map(n => ({ value: n as number, label: `${n} giây` }))} />
           </div>
 
-          <button type="button" className={btn("red", "xl", "max-lg:order-7")} disabled={!bothReady || starting} onClick={() => start()}>Bắt đầu chụp</button>
-          <p className="start-hint -mt-[10px] text-center text-[0.88rem] text-muted max-lg:order-8">{hint}</p>
-          {!partner?.online && (
-            <button type="button" className={btn("ghost", "md", "solo-btn -mt-1.5 w-full border-ink! max-lg:order-9 max-lg:-mt-2")} disabled={!canSolo || starting} onClick={() => start(true)}
-              title={canSolo ? undefined : "Hãy bật camera trước"}>
-              Chưa có ai? Chụp một mình
-            </button>
-          )}
+          {/* Trên điện thoại cụm này ghim ở đáy màn hình: cuộn tới đâu cũng bấm chụp được. */}
+          <div className="start-bar flex flex-col gap-[10px] max-lg:order-7 dock:fixed dock:inset-x-0 dock:bottom-0 dock:z-30 dock:flex-row dock:flex-wrap dock:items-stretch dock:gap-x-2 dock:gap-y-1.5 dock:border-t-2 dock:border-ink dock:bg-white dock:px-[18px] dock:pt-2 dock:pb-[max(12px,env(safe-area-inset-bottom))]">
+            <button type="button" className={btn("red", "xl", "dock:w-auto dock:min-w-0 dock:flex-1 dock:px-3 dock:text-[1.1rem]")} disabled={!bothReady || starting} onClick={() => start()}>Bắt đầu chụp</button>
+            <p className="start-hint text-center text-[0.88rem] text-muted dock:order-first dock:basis-full dock:text-[0.82rem]" role="status">{hint}</p>
+            {!partner?.online && (
+              <button type="button" className={btn("ghost", "md", "solo-btn mt-1 w-full border-ink! dock:mt-0 dock:w-auto dock:flex-none dock:px-3 dock:text-[0.9rem]")} disabled={!canSolo || starting} onClick={() => start(true)}
+                title={canSolo ? undefined : "Hãy bật camera trước"}>
+                <span className="dock:hidden">Chưa có ai? </span>Chụp một mình
+              </button>
+            )}
+          </div>
         </aside>
       </main>
 
@@ -193,6 +189,21 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   );
 }
 
+/** Hàng mẫu khung. Tách riêng để không phải vẽ lại mỗi lần kéo thanh làm đẹp. */
+const FramePicker = memo(function FramePicker({ frame, act }: { frame: FrameId; act: RoomCtx["act"] }) {
+  return (
+    <div className="frames flex snap-x snap-proximity gap-[10px] overflow-x-auto px-0.5 pt-0.5 pb-3 max-lg:order-5" role="radiogroup" aria-label="Khung ảnh">
+      {FRAMES.map(f => (
+        <button key={f.id} type="button" role="radio" aria-checked={frame === f.id}
+          className={`frame-option flex w-[132px] flex-none snap-start flex-col items-stretch gap-2 rounded-[4px] border-[1.5px] bg-white px-[10px] pt-[10px] pb-2 text-center text-[0.9rem] hover:border-ink ${frame === f.id ? "is-on border-ink font-bold shadow-[inset_0_0_0_1.5px_var(--color-ink)]" : "border-line font-medium"}`} onClick={() => act({ type: "settings", frame: f.id })}>
+          <FrameThumb frame={f.id} shots={2} width={300} className="h-[132px] w-full rounded-[2px] bg-paper object-contain" />
+          {f.name}
+        </button>
+      ))}
+    </div>
+  );
+});
+
 const SLIDERS: { key: keyof Beauty; label: string }[] = [
   { key: "slim", label: "Thon mặt" },
   { key: "bright", label: "Làm sáng" },
@@ -206,7 +217,21 @@ const PRESETS: { name: string; look: Beauty }[] = [
 ];
 
 /** Bốn thanh chỉnh ảnh. Kết quả hiện ngay trên ô hình của mình và áp vào ảnh khi chụp. */
-function BeautyPanel({ look, onChange }: { look: Beauty; onChange: (look: Beauty) => void }) {
+function BeautyPanel({ look: saved, onChange }: { look: Beauty; onChange: (look: Beauty) => void }) {
+  // Thanh trượt và nút đổi ngay trên bảng này; phần còn lại của trang chỉ nhận giá trị mới vài lần mỗi giây.
+  const [look, setLook] = useState(saved);
+  const latest = useRef(saved);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const send = useRef(onChange);
+  send.current = onChange;
+  useEffect(() => { if (!timer.current) { latest.current = saved; setLook(saved); } }, [saved]);
+  useEffect(() => () => { if (timer.current) { clearTimeout(timer.current); send.current(latest.current); } }, []);
+  const change = (next: Beauty) => {
+    setLook(next);
+    latest.current = next;
+    timer.current ||= setTimeout(() => { timer.current = null; send.current(latest.current); }, 100);
+  };
+
   const wantsFace = needsFace(look);
   const [model, setModel] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   useEffect(() => {
@@ -221,17 +246,17 @@ function BeautyPanel({ look, onChange }: { look: Beauty; onChange: (look: Beauty
   const same = (a: Beauty, b: Beauty) => SLIDERS.every(s => a[s.key] === b[s.key]);
 
   return (
-    <div className="beauty -mt-3 mb-6 rounded-[6px] border-[1.5px] border-ink px-4 py-[14px] animate-[up_0.25s_ease-out_both] max-lg:order-2 max-lg:m-0 short:mb-4!">
+    <div className="beauty -mt-3 mb-6 rounded-[6px] border-[1.5px] border-ink px-4 py-[14px] animate-[up_0.25s_ease-out_both] max-lg:order-2 max-lg:m-0 short:mb-4! dock:px-3 dock:py-3">
       <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Kiểu có sẵn">
         {PRESETS.map(p => (
-          <button key={p.name} type="button" className={chip(same(look, p.look), "small")} onClick={() => onChange(p.look)}>{p.name}</button>
+          <button key={p.name} type="button" className={chip(same(look, p.look), "small")} onClick={() => change(p.look)}>{p.name}</button>
         ))}
       </div>
       <div className="grid grid-cols-2 gap-x-7 gap-y-[10px] max-md:grid-cols-1">
         {SLIDERS.map(s => (
           <label key={s.key} className="grid grid-cols-[92px_minmax(0,1fr)_30px] items-center gap-[10px] text-[0.92rem] font-medium">
             <span>{s.label}</span>
-            <input type="range" className={RANGE} min={0} max={100} step={5} value={look[s.key]} onChange={e => onChange({ ...look, [s.key]: Number(e.target.value) })} />
+            <input type="range" className={RANGE} min={0} max={100} step={5} value={look[s.key]} onChange={e => change({ ...look, [s.key]: Number(e.target.value) })} />
             <output className="text-right text-[0.86rem] text-muted tabular-nums">{look[s.key]}</output>
           </label>
         ))}

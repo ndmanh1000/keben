@@ -48,7 +48,7 @@ function View({ data }: { data: ShareData }) {
   const solo = data.session.solo;
   const caption = data.style.caption ?? defaultCaption(solo !== undefined ? data.members.filter(m => m.slot === solo) : data.members, data.swapped);
   const { canvasRef, input } = useStrip({
-    frame: data.frame, layout: data.style.layout, filter: data.style.filter, caption,
+    frame: data.frame, layout: data.style.layout, filter: data.style.filter, effects: data.style.effects, stickers: data.style.stickers, caption,
     date: formatDate(data.session.startAt),
     left: indexes.map(i => src(solo ?? order[0], i)),
     right: solo !== undefined ? [] : indexes.map(i => src(order[1], i)),

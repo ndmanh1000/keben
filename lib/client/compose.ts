@@ -1,5 +1,6 @@
 /* Ghép các kiểu ảnh của hai người thành dải ảnh trên canvas. */
-import { FRAMES, FilterId, FrameId, LayoutId } from "../shared";
+import { FRAMES, type EffectId, type FilterId, type FrameId, type LayoutId, type Sticker } from "../shared";
+import { drawStickers } from "./decor";
 import { THEMES, shapePath, type Box, type Geo, type ThemeSpec } from "./themes";
 
 export interface StripInput {
@@ -8,6 +9,10 @@ export interface StripInput {
   filter: FilterId;
   caption: string;
   date: string;
+  /** Hiệu ứng phủ lên từng tấm ảnh. */
+  effects?: EffectId[];
+  /** Nhãn dán đặt lên trên cùng của dải ảnh. */
+  stickers?: Sticker[];
   /** Ảnh bên trái và bên phải của từng kiểu; null nếu thiếu. */
   left: (HTMLImageElement | null)[];
   right: (HTMLImageElement | null)[];
@@ -86,15 +91,32 @@ function seeded(seed: number) {
   };
 }
 
-function applyFilter(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, filter: FilterId, seed: number) {
-  if (filter === "none") return;
+/** Cách một tấm ảnh được chỉnh màu: bộ lọc và các hiệu ứng đang bật. */
+type Look = { filter: FilterId; effects?: EffectId[] };
+
+function applyFilter(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, filter: FilterId, seed: number, grainy = false) {
+  if (filter === "none" && !grainy) return;
   const img = ctx.getImageData(x, y, w, h);
   const d = img.data;
   const rand = seeded(seed);
   for (let i = 0; i < d.length; i += 4) {
     let r = d[i], g = d[i + 1], b = d[i + 2];
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    if (filter === "bw") {
+    if (filter === "none") {
+      /* chỉ thêm hạt ở bên dưới */
+    } else if (filter === "cool") {
+      r = r * 0.92; g = g * 1.01 + 2; b = b * 1.1 + 8;
+      r = (r - 128) * 1.06 + 128; g = (g - 128) * 1.06 + 128; b = (b - 128) * 1.06 + 128;
+    } else if (filter === "pink") {
+      // Hồng mơ: nâng vùng tối, ngả hồng, dịu tương phản.
+      r = r * 0.9 + 34; g = g * 0.86 + 24; b = b * 0.88 + 34;
+    } else if (filter === "vivid") {
+      r = lum + (r - lum) * 1.4; g = lum + (g - lum) * 1.4; b = lum + (b - lum) * 1.4;
+      r = (r - 128) * 1.1 + 128; g = (g - 128) * 1.1 + 128; b = (b - 128) * 1.1 + 128;
+    } else if (filter === "fade") {
+      r = lum + (r - lum) * 0.8; g = lum + (g - lum) * 0.8; b = lum + (b - lum) * 0.8;
+      r = r * 0.82 + 30; g = g * 0.82 + 30; b = b * 0.82 + 34;
+    } else if (filter === "bw") {
       const v = Math.max(0, Math.min(255, (lum - 128) * 1.15 + 128));
       r = g = b = v;
     } else if (filter === "warm") {
@@ -107,6 +129,7 @@ function applyFilter(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
       const grain = (rand() - 0.5) * 26;
       r += grain; g += grain; b += grain;
     }
+    if (grainy && filter !== "old") { const grain = (rand() - 0.5) * 34; r += grain; g += grain; b += grain; }
     d[i] = r < 0 ? 0 : r > 255 ? 255 : r;
     d[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
     d[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
@@ -114,14 +137,83 @@ function applyFilter(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   ctx.putImageData(img, x, y);
 }
 
+let glowCanvas: HTMLCanvasElement | null = null;
+
+/** Các hiệu ứng phủ lên một tấm ảnh đã vẽ xong ở ô (x, y, w, h). */
+function applyEffects(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, effects: EffectId[], seed: number) {
+  if (!effects.length) return;
+  const rand = seeded(seed * 977 + 13);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  if (effects.includes("glow")) {
+    // Mờ ảo: phủ lên chính nó một bản mờ và sáng hơn.
+    glowCanvas ||= document.createElement("canvas");
+    const sw = Math.max(8, Math.round(w / 10)), sh = Math.max(8, Math.round(h / 10));
+    glowCanvas.width = sw; glowCanvas.height = sh;
+    const g = glowCanvas.getContext("2d")!;
+    g.imageSmoothingQuality = "high";
+    g.drawImage(ctx.canvas, x, y, w, h, 0, 0, sw, sh);
+    ctx.imageSmoothingQuality = "high";
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.42;
+    ctx.drawImage(glowCanvas, 0, 0, sw, sh, x, y, w, h);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (effects.includes("leak")) {
+    const fromLeft = rand() < 0.5;
+    const cx = fromLeft ? x : x + w, cy = y + h * (0.15 + rand() * 0.5);
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) * 0.85);
+    grad.addColorStop(0, "rgba(255, 170, 70, 0.6)");
+    grad.addColorStop(0.45, "rgba(255, 90, 120, 0.22)");
+    grad.addColorStop(1, "rgba(255, 90, 120, 0)");
+    ctx.globalCompositeOperation = "screen";
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (effects.includes("vignette")) {
+    const r = Math.hypot(w, h) / 2;
+    const grad = ctx.createRadialGradient(x + w / 2, y + h / 2, r * 0.45, x + w / 2, y + h / 2, r);
+    grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+    grad.addColorStop(1, "rgba(0, 0, 0, 0.55)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+  }
+  if (effects.includes("sparkle")) {
+    // Lấp lánh: sao bốn cánh rải quanh mép ảnh, chừa phần mặt ở giữa.
+    const unit = Math.min(w, h);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.shadowColor = "rgba(255, 255, 255, 0.9)";
+    ctx.shadowBlur = unit * 0.03;
+    for (let i = 0; i < 9; i++) {
+      const a = rand() * Math.PI * 2, d = 0.33 + rand() * 0.16;
+      const sx = x + w / 2 + Math.cos(a) * w * d, sy = y + h / 2 + Math.sin(a) * h * d;
+      const s = unit * (0.025 + rand() * 0.05);
+      ctx.beginPath();
+      for (let k = 0; k < 8; k++) {
+        const rr = k % 2 === 0 ? s : s * 0.22, ang = (k * Math.PI) / 4;
+        ctx.lineTo(sx + Math.cos(ang) * rr, sy + Math.sin(ang) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 /** Vẽ một ảnh lấp đầy ô. `w` mặc định bằng `s` (ô vuông); ô ngang thì cắt bớt trên dưới, giữ phần mặt. */
-function drawCell(ctx: CanvasRenderingContext2D, img: HTMLImageElement | null, x: number, y: number, s: number, side: 0 | 1, filter: FilterId, seed: number, w = s) {
+function drawCell(ctx: CanvasRenderingContext2D, img: HTMLImageElement | null, x: number, y: number, s: number, side: 0 | 1, look: Look, seed: number, w = s) {
   x = Math.round(x); y = Math.round(y); s = Math.round(s); w = Math.round(w);
   if (img) {
     const sw = Math.min(img.naturalWidth, (img.naturalHeight * w) / s);
     const sh = (sw * s) / w;
     ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) * (w === s ? 0.5 : 0.38), sw, sh, x, y, w, s);
-    applyFilter(ctx, x, y, w, s, filter, seed);
+    const effects = look.effects || [];
+    applyFilter(ctx, x, y, w, s, look.filter, seed, effects.includes("grain"));
+    applyEffects(ctx, x, y, w, s, effects, seed);
   } else {
     drawPlaceholder(ctx, x, y, w, s, side);
   }
@@ -174,6 +266,12 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number):
  * Dải dọc: mỗi kiểu một hàng. Lưới: hai kiểu một hàng.
  */
 export function composeStrip(input: StripInput, width = 1200): HTMLCanvasElement {
+  const canvas = composeBase(input, width);
+  if (input.stickers?.length) drawStickers(canvas.getContext("2d")!, input.stickers, canvas.width, canvas.height);
+  return canvas;
+}
+
+function composeBase(input: StripInput, width: number): HTMLCanvasElement {
   const theme = THEMES[input.frame];
   if (theme) return composeThemed(input, width, theme.spec(input.layout === "grid"));
   const frame = FRAMES.find(f => f.id === input.frame) || FRAMES[0];
@@ -204,9 +302,9 @@ export function composeStrip(input: StripInput, width = 1200): HTMLCanvasElement
     const col = i % cols, row = Math.floor(i / cols);
     const x = pad + col * (pairW + colGap);
     const y = pad + row * (cell + rowGap);
-    if (input.solo) { drawCell(ctx, input.left[i] || null, x, y, cell, 0, input.filter, i * 2 + 1, pairW); continue; }
-    drawCell(ctx, input.left[i] || null, x, y, cell, 0, input.filter, i * 2 + 1);
-    drawCell(ctx, input.right[i] || null, x + cell + seam, y, cell, 1, input.filter, i * 2 + 2);
+    if (input.solo) { drawCell(ctx, input.left[i] || null, x, y, cell, 0, input, i * 2 + 1, pairW); continue; }
+    drawCell(ctx, input.left[i] || null, x, y, cell, 0, input, i * 2 + 1);
+    drawCell(ctx, input.right[i] || null, x + cell + seam, y, cell, 1, input, i * 2 + 2);
   }
 
   ctx.fillStyle = frame.ink;
@@ -264,10 +362,10 @@ function composeThemed(input: StripInput, width: number, t: ThemeSpec): HTMLCanv
     const look = t.look(i, i % cols, Math.floor(i / cols));
     pctx.fillStyle = look.seam || t.bg;
     pctx.fillRect(0, 0, photoW, side);
-    if (input.solo) drawCell(pctx, input.left[i] || null, 0, 0, side, 0, input.filter, i * 2 + 1, photoW);
+    if (input.solo) drawCell(pctx, input.left[i] || null, 0, 0, side, 0, input, i * 2 + 1, photoW);
     else {
-      drawCell(pctx, input.left[i] || null, 0, 0, side, 0, input.filter, i * 2 + 1);
-      drawCell(pctx, input.right[i] || null, side + seam, 0, side, 1, input.filter, i * 2 + 2);
+      drawCell(pctx, input.left[i] || null, 0, 0, side, 0, input, i * 2 + 1);
+      drawCell(pctx, input.right[i] || null, side + seam, 0, side, 1, input, i * 2 + 2);
     }
 
     ctx.save();
@@ -318,10 +416,10 @@ export function composeGifFrames(input: StripInput, width = 520): HTMLCanvasElem
     const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
     ctx.fillStyle = frame.bg;
     ctx.fillRect(0, 0, width, H);
-    if (input.solo) drawCell(ctx, input.left[i] || null, pad, pad, cell, 0, input.filter, i * 2 + 1, width - pad * 2);
+    if (input.solo) drawCell(ctx, input.left[i] || null, pad, pad, cell, 0, input, i * 2 + 1, width - pad * 2);
     else {
-      drawCell(ctx, input.left[i] || null, pad, pad, cell, 0, input.filter, i * 2 + 1);
-      drawCell(ctx, input.right[i] || null, pad + cell + seam, pad, cell, 1, input.filter, i * 2 + 2);
+      drawCell(ctx, input.left[i] || null, pad, pad, cell, 0, input, i * 2 + 1);
+      drawCell(ctx, input.right[i] || null, pad + cell + seam, pad, cell, 1, input, i * 2 + 2);
     }
     ctx.fillStyle = frame.ink;
     ctx.textBaseline = "middle";

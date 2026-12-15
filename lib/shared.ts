@@ -4,7 +4,8 @@ export type Slot = 0 | 1;
 export type FrameId = 'film' | 'white' | 'pink' | 'xmas'
   | 'noel-do' | 'noel-caro' | 'noel-thu' | 'noel-gau'
   | 'tet-do' | 'xuan-sang' | 'phu-quy' | 'mui' | 'gom-lam' | 'giao-thua';
-export type FilterId = 'none' | 'old' | 'bw' | 'warm';
+export type FilterId = 'none' | 'old' | 'bw' | 'warm' | 'cool' | 'pink' | 'vivid' | 'fade';
+export type EffectId = 'glow' | 'vignette' | 'grain' | 'leak' | 'sparkle';
 export type LayoutId = 'strip' | 'grid';
 export type Phase = 'lobby' | 'shooting' | 'done';
 
@@ -34,7 +35,31 @@ export const FILTERS: { id: FilterId; name: string }[] = [
   { id: 'old', name: 'Phim cũ' },
   { id: 'bw', name: 'Trắng đen' },
   { id: 'warm', name: 'Ấm áp' },
+  { id: 'cool', name: 'Mát lạnh' },
+  { id: 'pink', name: 'Hồng mơ' },
+  { id: 'vivid', name: 'Rực rỡ' },
+  { id: 'fade', name: 'Nhạt màu' },
 ];
+
+/** Hiệu ứng phủ lên từng tấm ảnh; bật nhiều cái cùng lúc được. */
+export const EFFECTS: { id: EffectId; name: string }[] = [
+  { id: 'glow', name: 'Mờ ảo' },
+  { id: 'vignette', name: 'Tối góc' },
+  { id: 'grain', name: 'Hạt phim' },
+  { id: 'leak', name: 'Vệt nắng' },
+  { id: 'sparkle', name: 'Lấp lánh' },
+];
+
+/** Một nhãn dán trên dải ảnh. Vị trí và cỡ tính theo tỉ lệ nên giống nhau ở mọi cỡ ảnh xuất ra. */
+export interface Sticker {
+  id: string;
+  k: string;   // mã hình trong bộ nhãn dán
+  x: number;   // tâm, 0..1 theo bề ngang dải ảnh
+  y: number;   // tâm, 0..1 theo chiều cao dải ảnh
+  s: number;   // bề ngang nhãn so với bề ngang dải ảnh
+  r: number;   // góc xoay (độ)
+}
+export const MAX_STICKERS = 30;
 
 export const LAYOUTS: { id: LayoutId; name: string }[] = [
   { id: 'strip', name: 'Dải dọc' },
@@ -85,6 +110,8 @@ export interface ResultStyle {
   filter: FilterId;
   layout: LayoutId;
   caption: string | null;  // null = tự ghép từ nơi ở của hai người
+  effects: EffectId[];
+  stickers: Sticker[];
 }
 
 export interface RoomState {

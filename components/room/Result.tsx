@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { FILTERS, LAYOUTS, defaultCaption, formatCode, type FilterId, type LayoutId } from "@/lib/shared";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EFFECTS, FILTERS, LAYOUTS, MAX_STICKERS, defaultCaption, formatCode, type EffectId, type FilterId, type LayoutId, type Sticker } from "@/lib/shared";
 import { canvasToPng, composeGifFrames, composeStrip, downloadBlob, formatDate } from "@/lib/client/compose";
+import { DECORS, DECOR_GROUPS, decorOf, hitSticker, type Decor, type DecorGroup } from "@/lib/client/decor";
 import { encodeGif } from "@/lib/client/gif";
-import { Chips, Icon, Logo, Spinner, btn, INPUT, LINK_BTN, LEAD, PAGE, TOPBAR, PRESENCE, OPTION_TITLE, result, resultStrip, resultCanvas, RESULT_LOADING, RESULT_SIDE, RESULT_TITLE, RESULT_ACTIONS, ACTION_BTN } from "../ui";
+import { Chips, Icon, Logo, Spinner, btn, chip, INPUT, LINK_BTN, LEAD, PAGE, TOPBAR, PRESENCE, OPTION_TITLE, result, resultStrip, resultCanvas, RESULT_LOADING, RESULT_SIDE, RESULT_TITLE, RESULT_ACTIONS, ACTION_BTN } from "../ui";
 import { MicButton, sides, useStrip, type RoomCtx } from "./shared";
 
 export default function Result({ ctx }: { ctx: RoomCtx }) {
@@ -25,14 +26,110 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
     sendTimer.current = setTimeout(() => { act({ type: "style", caption: value }); }, 450);
   };
 
+  /* Nhãn dán: chạm để chọn, kéo để đặt chỗ. Lúc đang kéo chỉ vẽ lại trên máy này, thả tay mới gửi đi. */
+  const list = state.style.stickers;
+  const listRef = useRef(list);
+  listRef.current = list;
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
+  const dragRef = useRef<{ id: string; dx: number; dy: number; x: number; y: number; moved: boolean } | null>(null);
+  const stickers = useMemo(() => (drag ? list.map(s => (s.id === drag.id ? { ...s, x: drag.x, y: drag.y } : s)) : list), [list, drag]);
+  const stickersRef = useRef(stickers);
+  stickersRef.current = stickers;
+  const chosen = stickers.find(s => s.id === selected) || null;
+  const sendStickers = (next: Sticker[]) => { act({ type: "style", stickers: next }); };
+
   const indexes = Array.from({ length: session.shots }, (_, i) => i);
   const { canvasRef, input } = useStrip({
     frame: state.frame, layout: state.style.layout, filter: state.style.filter, caption,
+    effects: state.style.effects, stickers, selected,
     date: formatDate(session.startAt),
     left: indexes.map(i => ctx.shotSrc(solo ?? left, i)),
     right: solo !== undefined ? [] : indexes.map(i => ctx.shotSrc(right, i)),
     solo: solo !== undefined,
   });
+
+  const unit = (v: number) => Math.min(1, Math.max(0, v));
+  const point = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const el = e.currentTarget;
+    return { x: e.nativeEvent.offsetX / el.clientWidth, y: e.nativeEvent.offsetY / el.clientHeight };
+  };
+  const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const el = e.currentTarget, p = point(e);
+    const hit = hitSticker(stickersRef.current, p.x, p.y, el.width, el.height);
+    setSelected(hit ? hit.id : null);
+    if (!hit) return;
+    el.setPointerCapture(e.pointerId);
+    dragRef.current = { id: hit.id, dx: p.x - hit.x, dy: p.y - hit.y, x: hit.x, y: hit.y, moved: false };
+  };
+  const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const p = point(e);
+    d.x = unit(p.x - d.dx); d.y = unit(p.y - d.dy); d.moved = true;
+    setDrag({ id: d.id, x: d.x, y: d.y });
+  };
+  const onUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (d?.moved) sendStickers(listRef.current.map(s => (s.id === d.id ? { ...s, x: d.x, y: d.y } : s)));
+    setDrag(null);
+  };
+  // Ngón tay đặt trúng một nhãn thì giữ trang đứng yên để kéo nhãn; đặt ra ngoài thì vẫn cuộn trang như thường.
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onTouch = (e: TouchEvent) => {
+      const t = e.touches[0], r = el.getBoundingClientRect();
+      if (t && hitSticker(stickersRef.current, (t.clientX - r.left) / r.width, (t.clientY - r.top) / r.height, el.width, el.height)) e.preventDefault();
+    };
+    el.addEventListener("touchstart", onTouch, { passive: false });
+    return () => el.removeEventListener("touchstart", onTouch);
+  }, [canvasRef]);
+
+  const [group, setGroup] = useState<DecorGroup>("meme");
+  const sizeOf = (d: Decor) => d.size * (grid ? 0.6 : 1);
+  const placeSticker = (d: Decor, x: number, y: number) => {
+    if (list.length >= MAX_STICKERS) { notify(`Mỗi dải ảnh dán được tối đa ${MAX_STICKERS} nhãn.`); return; }
+    const id = Math.random().toString(36).slice(2, 10) || "s";
+    const fresh: Sticker = { id, k: d.k, x: unit(x), y: unit(y), s: sizeOf(d), r: 0 };
+    setSelected(id);
+    sendStickers([...list, fresh]);
+  };
+  // Chạm vào nhãn trong khay: nhãn rơi so le lên dải ảnh để không chồng khít lên nhãn trước.
+  const addSticker = (d: Decor) => placeSticker(d, 0.3 + (list.length % 3) * 0.2, 0.14 + ((list.length * 0.17) % 0.66));
+
+  /* Kéo nhãn từ khay thả vào dải ảnh. Khay cuộn ngang, nên trên điện thoại kéo dọc là nhấc nhãn lên. */
+  const [ghost, setGhost] = useState<{ d: Decor; x: number; y: number } | null>(null);
+  const pull = useRef<{ d: Decor; x0: number; y0: number; on: boolean } | null>(null);
+  const dropped = useRef(false);
+  const onTrayDown = (e: React.PointerEvent<HTMLButtonElement>, d: Decor) => {
+    if (e.button) return;
+    dropped.current = false;
+    pull.current = { d, x0: e.clientX, y0: e.clientY, on: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onTrayMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const p = pull.current;
+    if (!p || (!p.on && Math.hypot(e.clientX - p.x0, e.clientY - p.y0) < 10)) return;
+    p.on = true;
+    setGhost({ d: p.d, x: e.clientX, y: e.clientY });
+  };
+  const onTrayUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const p = pull.current;
+    pull.current = null;
+    setGhost(null);
+    if (!p?.on) return;
+    dropped.current = true;            // lần nhấp ngay sau khi thả không tính là "chạm để dán"
+    const r = canvasRef.current?.getBoundingClientRect();
+    if (r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) placeSticker(p.d, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  };
+  const onTrayCancel = () => { pull.current = null; setGhost(null); };
+  const tweak = (change: (s: Sticker) => Sticker) => sendStickers(list.map(s => (s.id === selected ? change(s) : s)));
+  const toggleEffect = (id: EffectId) => {
+    const on = state.style.effects.includes(id);
+    act({ type: "style", effects: on ? state.style.effects.filter(e => e !== id) : [...state.style.effects, id] });
+  };
 
   const [busy, setBusy] = useState<"" | "png" | "gif">("");
   const fileName = `ke-ben-${formatCode(state.code).toLowerCase()}`;
@@ -68,7 +165,7 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
 
   return (
     <div className={PAGE}>
-      <header className={TOPBAR}>
+      <header className={`${TOPBAR} dock:static! dock:mb-1!`}>
         <Logo />
         <div className="flex min-w-0 items-center gap-3">
           <span className={PRESENCE}>{partner?.online ? `${partner.name || "Người ấy"} cũng đang xem dải ảnh này` : partner ? `${partner.name || "Người ấy"} đã rời trang` : ""}</span>
@@ -77,9 +174,13 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
       </header>
 
       <main className={result(grid)}>
-        <div className={resultStrip(grid, !input)}>
-          <canvas ref={canvasRef} aria-label="Dải ảnh" className={resultCanvas(grid)} />
-          {!input && <div className={RESULT_LOADING}><Spinner size={26} /></div>}
+        {/* Trên điện thoại dải ảnh ghim ở đầu màn hình, để chỉnh gì cũng thấy ngay kết quả. */}
+        <div className={`result-stage short:self-start! dock:sticky dock:top-0 dock:z-20 dock:-mx-[14px] dock:border-b dock:border-line dock:bg-white dock:px-[14px] dock:py-3 ${grid ? "self-center" : ""}`}>
+          <div className={resultStrip(grid, !input)}>
+            <canvas ref={canvasRef} aria-label="Dải ảnh" className={`${resultCanvas(grid)} dock:max-h-[46dvh]! ${drag ? "cursor-grabbing" : chosen ? "cursor-grab" : ""}`}
+              onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} />
+            {!input && <div className={RESULT_LOADING}><Spinner size={26} /></div>}
+          </div>
         </div>
 
         <div className={RESULT_SIDE}>
@@ -92,6 +193,48 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
               <h3 className={OPTION_TITLE}>Bộ lọc</h3>
               <Chips<FilterId> label="Bộ lọc" value={state.style.filter} onChange={v => act({ type: "style", filter: v })}
                 options={FILTERS.map(f => ({ value: f.id, label: f.name }))} />
+            </div>
+            <div className="option">
+              <h3 className={OPTION_TITLE}>Hiệu ứng <span className="font-normal text-muted">· bật nhiều cái cùng lúc được</span></h3>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Hiệu ứng">
+                {EFFECTS.map(e => {
+                  const on = state.style.effects.includes(e.id);
+                  return <button key={e.id} type="button" aria-pressed={on} className={chip(on)} onClick={() => toggleEffect(e.id)}>{e.name}</button>;
+                })}
+              </div>
+            </div>
+            <div className="option">
+              <h3 className={OPTION_TITLE}>Nhãn dán <span className="font-normal text-muted">· kéo thả vào dải ảnh, hoặc chạm để dán</span></h3>
+              <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1.5" role="radiogroup" aria-label="Nhóm nhãn dán">
+                {DECOR_GROUPS.map(g => (
+                  <button key={g.id} type="button" role="radio" aria-checked={group === g.id} className={`${chip(group === g.id, "small")} flex-none whitespace-nowrap`} onClick={() => setGroup(g.id)}>{g.name}</button>
+                ))}
+              </div>
+              <div className="mt-1.5 grid auto-cols-max grid-flow-col grid-rows-2 gap-1.5 overflow-x-auto rounded-[4px] border border-line bg-[#8d8a99] p-2" role="group" aria-label="Nhãn dán">
+                {DECORS.filter(d => d.group === group).map(d => (
+                  <button key={d.k} type="button" className="grid h-[68px] min-w-[68px] touch-pan-x place-items-center rounded-[4px] px-2 select-none hover:bg-white/20 active:cursor-grabbing"
+                    onPointerDown={e => onTrayDown(e, d)} onPointerMove={onTrayMove} onPointerUp={onTrayUp} onPointerCancel={onTrayCancel}
+                    onClick={() => { if (dropped.current) { dropped.current = false; return; } addSticker(d); }} aria-label={`Dán ${d.name}`} title={d.name}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={d.src} alt="" draggable={false} loading="lazy" className="pointer-events-none max-h-[54px] w-auto max-w-[150px]" />
+                  </button>
+                ))}
+              </div>
+              {list.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Chỉnh nhãn đang chọn">
+                  {chosen ? (
+                    <>
+                      <span className="mr-1 text-[0.86rem] text-muted">{decorOf(chosen.k)?.name}:</span>
+                      <button type="button" className={chip(false, "small")} onClick={() => tweak(s => ({ ...s, s: Math.max(0.06, s.s / 1.2) }))}>Nhỏ hơn</button>
+                      <button type="button" className={chip(false, "small")} onClick={() => tweak(s => ({ ...s, s: Math.min(1, s.s * 1.2) }))}>To hơn</button>
+                      <button type="button" className={chip(false, "small")} onClick={() => tweak(s => ({ ...s, r: s.r - 15 < -180 ? s.r + 345 : s.r - 15 }))} aria-label="Xoay sang trái">↺ Xoay</button>
+                      <button type="button" className={chip(false, "small")} onClick={() => tweak(s => ({ ...s, r: s.r + 15 > 180 ? s.r - 345 : s.r + 15 }))} aria-label="Xoay sang phải">↻ Xoay</button>
+                      <button type="button" className={`${chip(false, "small")} text-red-dark`} onClick={() => { sendStickers(list.filter(s => s.id !== selected)); setSelected(null); }}>Gỡ nhãn</button>
+                    </>
+                  ) : <span className="text-[0.86rem] text-muted">Chạm vào một nhãn trên dải ảnh để đổi cỡ, xoay hoặc gỡ.</span>}
+                  <button type="button" className="ml-auto px-1 py-1.5 text-[0.86rem] font-semibold underline underline-offset-4" onClick={() => { if (window.confirm("Gỡ hết nhãn dán trên dải ảnh?")) { sendStickers([]); setSelected(null); } }}>Gỡ hết</button>
+                </div>
+              )}
             </div>
             <div className="option">
               <h3 className={OPTION_TITLE}>Bố cục</h3>
@@ -117,6 +260,12 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
           </div>
         </div>
       </main>
+
+      {ghost && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={ghost.d.src} alt="" className="pointer-events-none fixed z-70 -translate-x-1/2 -translate-y-1/2 opacity-90 drop-shadow-[0_6px_10px_rgba(0,0,0,0.35)]"
+          style={{ left: ghost.x, top: ghost.y, width: Math.max(44, sizeOf(ghost.d) * (canvasRef.current?.clientWidth || 200)) }} />
+      )}
     </div>
   );
 }

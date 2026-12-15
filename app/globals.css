@@ -26,6 +26,14 @@
 /* Điện thoại xoay ngang: màn thấp, bố cục tính theo chiều cao. Dùng: short:... */
 @custom-variant short (@media (orientation: landscape) and (max-height: 540px) and (min-width: 540px));
 
+/* Điện thoại và tablet cầm dọc (mọi màn một cột, trừ điện thoại xoay ngang): camera ghim trên đầu,
+   nút chính ghim dưới đáy màn hình. Dùng: dock:... */
+@custom-variant dock {
+  @media (max-width: 1020.98px) and (orientation: portrait), (max-width: 1020.98px) and (min-height: 540.02px), (max-width: 539.98px) {
+    @slot;
+  }
+}
+
 /* Hiện dần khi cuộn tới; trình duyệt chưa hỗ trợ thì cứ hiện sẵn. Dùng: reveal */
 @utility reveal {
   @supports (animation-timeline: view()) {
@@ -45,6 +53,9 @@
   svg { display: inline; vertical-align: baseline; }
   img, canvas, video { display: block; max-width: 100%; }
   button { cursor: pointer; }
+  /* Chạm là nhận ngay: không chờ xem có chạm đúp để phóng to hay không, và nút mờ đi tức thì khi nhấn. */
+  a, button, input, label, select, textarea { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  button:not(:disabled):active { opacity: 0.8; }
   button:disabled { cursor: not-allowed; }
   :focus-visible { outline: 3px solid var(--color-blue); outline-offset: 2px; }
 

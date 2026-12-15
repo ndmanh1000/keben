@@ -2,8 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'crypto';
 import {
-  Slot, FrameId, FilterId, LayoutId, Phase, Session, ResultStyle, RoomState, ShareData,
-  FRAMES, FILTERS, LAYOUTS, SHOT_OPTIONS, COUNTDOWN_OPTIONS, LEAD_MS, MAX_SHOT_BYTES, shotTime, sessionEnd,
+  Slot, FrameId, FilterId, LayoutId, Phase, Session, ResultStyle, RoomState, ShareData, Sticker,
+  FRAMES, FILTERS, EFFECTS, LAYOUTS, MAX_STICKERS, SHOT_OPTIONS, COUNTDOWN_OPTIONS, LEAD_MS, MAX_SHOT_BYTES, shotTime, sessionEnd,
 } from '../shared';
 
 /* ── Lưu trữ ──
@@ -95,6 +95,8 @@ function loadFromDisk(s: Store) {
       const room = JSON.parse(fs.readFileSync(path.join(roomDir(code), 'room.json'), 'utf8')) as Room;
       if (room.code !== code) continue;
       room.members.forEach(m => { m.ready = false; });
+      room.style.effects ||= [];       // phòng tạo từ bản cũ chưa có hai mục này
+      room.style.stickers ||= [];
       s.rooms.set(code, room);
       s.byShare.set(room.shareId, code);
     } catch { /* thư mục hỏng sẽ được dọn ở lần quét sau */ }
@@ -189,7 +191,7 @@ export function createRoom(profile: Profile) {
     code: newCode(s), shareId: randomBytes(12).toString('base64url'),
     createdAt: now, touchedAt: now, lastShotAt: null,
     phase: 'lobby', frame: 'film', shots: 4, countdown: 3, swapped: false,
-    members: [], session: null, style: { filter: 'none', layout: 'strip', caption: null },
+    members: [], session: null, style: { filter: 'none', layout: 'strip', caption: null, effects: [], stickers: [] },
   };
   const { token, member } = addMember(room, profile);
   s.rooms.set(room.code, room);
@@ -247,10 +249,13 @@ function liveOf(room: Room): Live {
 
 const isOnline = (room: Room, slot: Slot) => (store().live.get(room.code)?.streams[slot].size || 0) > 0;
 
+/** Phòng tạo từ bản cũ có thể chưa có hiệu ứng và nhãn dán. */
+const styleOf = (room: Room): ResultStyle => ({ ...room.style, effects: room.style.effects || [], stickers: room.style.stickers || [] });
+
 export function publicState(room: Room): RoomState {
   return {
     code: room.code, shareId: room.shareId, phase: room.phase, frame: room.frame, shots: room.shots, countdown: room.countdown,
-    swapped: room.swapped, session: room.session, style: room.style, expiresAt: expiresAt(room), now: Date.now(),
+    swapped: room.swapped, session: room.session, style: styleOf(room), expiresAt: expiresAt(room), now: Date.now(),
     members: room.members.map(m => ({ slot: m.slot, name: m.name, place: m.place, online: isOnline(room, m.slot), ready: m.ready && isOnline(room, m.slot), beauty: m.beauty, mic: m.mic === true && isOnline(room, m.slot) })),
   };
 }
@@ -297,6 +302,15 @@ export function subscribe(room: Room, member: Member, send: Send): () => void {
 const oneOf = <T,>(list: readonly T[], v: unknown): v is T => list.includes(v as T);
 const other = (slot: Slot): Slot => (slot === 0 ? 1 : 0);
 
+function cleanSticker(input: unknown): Sticker | null {
+  const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !/^[a-z0-9]{1,12}$/.test(o.id) || typeof o.k !== 'string' || !/^[a-z0-9-]{1,24}$/.test(o.k)) return null;
+  const num = (v: unknown, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v)) * 10000) / 10000 : null);
+  const x = num(o.x, 0, 1), y = num(o.y, 0, 1), s = num(o.s, 0.04, 1), r = num(o.r, -180, 180);
+  if (x === null || y === null || s === null || r === null) return null;
+  return { id: o.id, k: o.k, x, y, s, r };
+}
+
 export function act(room: Room, member: Member, body: Record<string, unknown>): unknown {
   const type = body.type;
   switch (type) {
@@ -334,6 +348,8 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
       if (oneOf(LAYOUTS.map(l => l.id), body.layout)) room.style.layout = body.layout as LayoutId;
       if (body.caption === null) room.style.caption = null;
       else if (typeof body.caption === 'string') room.style.caption = body.caption.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 60);
+      if (Array.isArray(body.effects)) room.style.effects = EFFECTS.map(e => e.id).filter(id => (body.effects as unknown[]).includes(id));
+      if (Array.isArray(body.stickers)) room.style.stickers = body.stickers.slice(0, MAX_STICKERS).map(cleanSticker).filter((s): s is Sticker => !!s);
       touch(room);
       return;
     }
@@ -347,6 +363,7 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
       if (!both && !alone) throw new HttpError(409, 'Cần cả hai người bật camera mới bắt đầu được');
       if (!allow(`start:${room.code}`, 20, 60_000)) throw new HttpError(429, 'Chụp lại quá nhanh, vui lòng chờ một chút');
       removePhotos(room);
+      room.style.stickers = [];        // nhãn dán thuộc về lượt ảnh trước
       const flags = () => Array.from({ length: room.shots }, () => false);
       room.session = { id: randomBytes(4).toString('hex'), startAt: Date.now() + LEAD_MS, shots: room.shots, countdown: room.countdown, up: alone ? (member.slot === 0 ? [flags(), []] : [[], flags()]) : [flags(), flags()], ...(alone ? { solo: member.slot } : {}) };
       room.phase = 'shooting';
@@ -375,6 +392,12 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
       const data = JSON.stringify(body.data ?? null);
       if (data.length > 30_000) throw new HttpError(413, 'Dữ liệu quá lớn');
       sendTo(room, other(member.slot), 'signal', body.data);
+      return;
+    }
+    case 'frame': {
+      // Hình dự phòng khi hai máy không nối trực tiếp được: ảnh nhỏ chuyển tiếp qua máy chủ, không lưu lại.
+      if (typeof body.data !== 'string' || body.data.length > 38_000) throw new HttpError(413, 'Dữ liệu quá lớn');
+      if (allow(`frame:${room.code}:${member.slot}`, 80, 10_000)) sendTo(room, other(member.slot), 'frame', body.data);
       return;
     }
     case 'kick': {
@@ -452,7 +475,7 @@ export function shareData(shareId: string): ShareData {
   const s = room.session;
   if (!s || !room.lastShotAt) throw new HttpError(404, 'Phòng này chưa có dải ảnh nào');
   return {
-    shareId: room.shareId, frame: room.frame, swapped: room.swapped, style: room.style,
+    shareId: room.shareId, frame: room.frame, swapped: room.swapped, style: styleOf(room),
     session: { id: s.id, shots: s.shots, up: s.up, startAt: s.startAt, ...(s.solo !== undefined ? { solo: s.solo } : {}) },
     members: room.members.map(m => ({ slot: m.slot, name: m.name, place: m.place })),
     expiresAt: expiresAt(room),

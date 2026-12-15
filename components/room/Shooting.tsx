@@ -55,7 +55,7 @@ export default function Shooting({ ctx }: { ctx: RoomCtx }) {
   const waitingUploads = finished && session.up.some(list => list.some(done => !done));
 
   return (
-    <div className={`${PAGE_SHOOT} shooting ${solo !== undefined ? "is-solo" : ""}`}>
+    <div className={`${PAGE_SHOOT} shooting dock:pb-[96px]! ${solo !== undefined ? "is-solo" : ""}`}>
       <header className="shoot-top flex items-center justify-between pt-5 pb-[14px] text-[0.9rem] max-xs:flex-wrap max-xs:gap-x-3 max-xs:gap-y-1 short:py-2!">
         <span className={`rec inline-flex items-center gap-[9px] tracking-[0.05em] uppercase ${finished ? "is-done" : ""}`}><i className={`size-[11px] rounded-full ${finished ? "bg-ink" : "bg-red animate-[blink_1.1s_steps(2)_infinite]"}`} /> {finished ? "Đã chụp xong" : "Đang chụp"}</span>
         <span className="progress inline-flex items-center gap-3 text-muted">
@@ -64,8 +64,9 @@ export default function Shooting({ ctx }: { ctx: RoomCtx }) {
         </span>
       </header>
 
-      <main className="shoot-main grid grid-cols-[minmax(0,1fr)_250px] items-start gap-[26px] max-lg:grid-cols-1 short:grid-cols-[minmax(0,1fr)_minmax(150px,24%)]! short:gap-[14px]!">
-        <div className={`stage relative overflow-hidden rounded-[6px] ${solo !== undefined
+      {/* Trên điện thoại: camera ghim trên đầu, rồi gợi ý tạo dáng, ảnh vừa chụp; các nút ghim ở đáy. */}
+      <main className="shoot-main grid grid-cols-[minmax(0,1fr)_250px] items-start gap-[26px] max-lg:grid-cols-1 short:grid-cols-[minmax(0,1fr)_minmax(150px,24%)]! short:gap-[14px]! dock:contents!">
+        <div className={`stage relative overflow-hidden rounded-[6px] dock:sticky dock:top-0 dock:z-20 dock:order-1 dock:flex-none ${solo !== undefined
           ? "mx-auto w-full max-w-[min(100%,calc((var(--vh)-190px)*4/3))] max-lg:max-w-[min(100%,max(280px,calc((var(--vh)-340px)*4/3)))] short:max-w-[calc((var(--vh)-124px)*4/3)]!"
           : "short:mx-auto! short:w-full! short:max-w-[calc((var(--vh)-124px)*2+6px)]!"}`}>
           <div className={`stage-tiles grid gap-1.5 ${solo !== undefined ? "is-solo grid-cols-1" : "grid-cols-2"}`}>
@@ -81,7 +82,7 @@ export default function Shooting({ ctx }: { ctx: RoomCtx }) {
           {tick.stage === "flash" && <div className="flash pointer-events-none absolute inset-0 z-6 bg-white animate-[flash_0.28s_ease-out_both]" />}
         </div>
 
-        <aside className="recent rounded-[6px] bg-paper p-[14px] short:p-[10px]!">
+        <aside className="recent rounded-[6px] bg-paper p-[14px] short:p-[10px]! dock:order-3 dock:mt-3">
           <h2 className="mb-[10px] text-[0.76rem] font-medium tracking-[0.06em] text-muted uppercase">Ảnh vừa chụp</h2>
           <div className={`recent-list mb-3 gap-2 short:grid! short:grid-cols-2! short:gap-1.5! ${solo !== undefined ? "is-solo grid grid-cols-2 max-lg:flex" : "flex flex-col max-lg:flex-row"}`}>
             {Array.from({ length: session.shots }, (_, i) => {
@@ -98,20 +99,22 @@ export default function Shooting({ ctx }: { ctx: RoomCtx }) {
               );
             })}
           </div>
-          <button type="button" className={btn("red", "md", "w-full")} disabled={!finished} onClick={() => act({ type: "view" })}>
+          <button type="button" className={btn("red", "md", "w-full dock:hidden!")} disabled={!finished} onClick={() => act({ type: "view" })}>
             Xem dải ảnh
           </button>
+          <button type="button" className={btn("outline", "md", "hidden! w-full dock:inline-flex!")} disabled={!finished} onClick={() => act({ type: "retake" })}>Chụp lại</button>
           {waitingUploads && <p className="mt-[10px] text-center text-[0.84rem] text-muted">Đang nhận nốt ảnh…</p>}
         </aside>
       </main>
 
-      <footer className="shoot-bottom mt-[18px] flex flex-wrap items-center justify-between gap-4 pr-[276px] max-lg:pr-0 max-md:flex-col max-md:items-stretch short:mt-[10px]! short:flex-row! short:items-center!">
-        <span className="hint inline-flex items-center gap-2 rounded-[2px] bg-yellow py-2 pr-[14px] pl-[10px] text-[0.96rem] max-md:text-[0.9rem]"><Icon name="bulb" /> <span>Gợi ý tạo dáng: <b>{hint}</b></span></span>
-        <div className="shoot-actions flex items-center gap-2 max-md:justify-center">
+      <footer className="shoot-bottom mt-[18px] flex flex-wrap items-center justify-between gap-4 pr-[276px] max-lg:pr-0 max-md:flex-col max-md:items-stretch short:mt-[10px]! short:flex-row! short:items-center! dock:contents!">
+        <span className="hint inline-flex items-center gap-2 rounded-[2px] bg-yellow py-2 pr-[14px] pl-[10px] text-[0.96rem] max-md:text-[0.9rem] dock:order-2 dock:mt-3"><Icon name="bulb" /> <span>Gợi ý tạo dáng: <b>{hint}</b></span></span>
+        <div className="shoot-actions flex items-center gap-2 max-md:justify-center dock:fixed dock:inset-x-0 dock:bottom-0 dock:z-30 dock:justify-start! dock:border-t-2 dock:border-ink dock:bg-white dock:px-[18px] dock:pt-2 dock:pb-[max(12px,env(safe-area-inset-bottom))]">
           <MicButton ctx={ctx} className="short:size-10!" />
           {solo === undefined && <button type="button" className={roundBtn("plain", "short:size-10!")} onClick={() => act({ type: "swap" })} aria-label="Đổi chỗ hai người" title="Đổi chỗ hai người"><Icon name="swap" /></button>}
           <button type="button" className={roundBtn("heart", "short:size-10!")} onClick={() => act({ type: "heart" })} aria-label="Thả tim" title="Thả tim"><Icon name="heart" /></button>
-          <button type="button" className={btn("ghost")} disabled={!finished} onClick={() => act({ type: "retake" })}>Chụp lại</button>
+          <button type="button" className={btn("ghost", "md", "dock:hidden!")} disabled={!finished} onClick={() => act({ type: "retake" })}>Chụp lại</button>
+          <button type="button" className={btn("red", "md", "hidden! min-w-0 flex-1 dock:inline-flex!")} disabled={!finished} onClick={() => act({ type: "view" })}>Xem dải ảnh</button>
         </div>
       </footer>
     </div>

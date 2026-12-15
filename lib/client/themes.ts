@@ -61,9 +61,17 @@ function text(c: C, str: string, x: number, y: number, font: string, color: stri
   c.textBaseline = "middle";
   const ls = c as unknown as { letterSpacing?: string };
   if (o.spacing && "letterSpacing" in c) ls.letterSpacing = `${o.spacing}px`;
-  if (o.max) {
+  // Không cho chữ tràn ra ngoài dải ảnh: chưa giới hạn riêng thì lấy khoảng trống tới mép gần nhất.
+  let max = o.max;
+  const m = c.getTransform(), W = c.canvas.width;
+  if (m.a === 1 && m.d === 1 && !m.b && !m.c && !m.e && !m.f) {
+    const edge = W * 0.035;
+    const room = c.textAlign === "center" ? Math.min(x, W - x) * 2 - edge * 2 : c.textAlign === "right" ? x - edge : W - x - edge;
+    max = Math.min(max ?? room, room);
+  }
+  if (max && max > 0) {
     const w = c.measureText(str).width;
-    if (w > o.max) { c.translate(x, y); c.scale(o.max / w, o.max / w); x = 0; y = 0; }
+    if (w > max) { c.translate(x, y); c.scale(max / w, max / w); x = 0; y = 0; }
   }
   if (o.shadow) { c.fillStyle = o.shadow; c.fillText(str, x + (o.shadowY || 0) * 0.5, y + (o.shadowY || 0)); }
   c.fillStyle = color;

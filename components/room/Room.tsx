@@ -6,7 +6,7 @@ import { captureFrame, useAttach, useCamera } from "@/lib/client/media";
 import { usePeer } from "@/lib/client/rtc";
 import { DEFAULT_PREFS, errorText, loadMe, loadPrefs, saveMe, savePrefs, type Prefs } from "@/lib/client/api";
 import { hasBeauty } from "@/lib/client/beauty";
-import { photoUrl, shotTime, type Slot } from "@/lib/shared";
+import { photoUrl, shotTime, type ResultStyle, type RoomState, type Slot } from "@/lib/shared";
 import { Icon, Logo, Spinner, btn, INPUT, STATUS_ACTIONS, STATUS, STATUS_TITLE, PAGE, TOPBAR } from "../ui";
 import { Modal, type RoomCtx } from "./shared";
 import Lobby from "./Lobby";
@@ -14,17 +14,46 @@ import Shooting from "./Shooting";
 import Result from "./Result";
 
 /* Thông báo nổi giữa màn hình: lời nhắn ngắn, báo mất kết nối, nút mở tiếng. */
+/** Phần trạng thái phòng được đổi ngay trên máy khi bấm, không chờ máy chủ trả lời. */
+type Patch = Partial<Pick<RoomState, "frame" | "shots" | "countdown" | "swapped">> & { style?: Partial<ResultStyle> };
+
+function guessPatch(body: Record<string, unknown>, s: RoomState): Patch | null {
+  const pick = (keys: string[]) => Object.fromEntries(keys.filter(k => body[k] !== undefined && body[k] !== null).map(k => [k, body[k]]));
+  if (body.type === "settings" && s.phase === "lobby") return pick(["frame", "shots", "countdown"]) as Patch;
+  if (body.type === "swap") return { swapped: !s.swapped };
+  if (body.type === "style") { const style = pick(["filter", "layout", "effects", "stickers"]); return Object.keys(style).length ? { style } as Patch : null; }
+  return null;
+}
+
 const FLOATY = "fixed left-1/2 z-60 flex max-w-[calc(100vw-32px)] items-center gap-[10px] rounded-[4px] px-4 py-[11px] text-[0.94rem] text-white [transform:translateX(-50%)]";
 const FIELD = "mb-1.5 block text-[0.9rem] font-semibold";
 
 export default function Room({ code }: { code: string }) {
   const room = useRoom(code);
   const camera = useCamera();
-  const { state, slot } = room;
+  const { slot } = room;
+
+  /* Lựa chọn vừa bấm hiện ngay; máy chủ xác nhận sau. */
+  const [patch, setPatch] = useState<Patch | null>(null);
+  const state = useMemo(
+    () => (room.state && patch ? { ...room.state, ...patch, style: { ...room.state.style, ...patch.style } } : room.state),
+    [room.state, patch],
+  );
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const inflight = useRef(0);
+  const patchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [prefs, setPrefsState] = useState<Prefs>(DEFAULT_PREFS);
-  useEffect(() => { setPrefsState(loadPrefs()); }, []);
-  const setPrefs = useCallback((p: Partial<Prefs>) => setPrefsState(prev => { const next = { ...prev, ...p }; savePrefs(next); return next; }), []);
+  const prefsLoaded = useRef(false);
+  useEffect(() => { setPrefsState(loadPrefs()); prefsLoaded.current = true; }, []);
+  const setPrefs = useCallback((p: Partial<Prefs>) => setPrefsState(prev => ({ ...prev, ...p })), []);
+  // Ghi xuống máy sau khi ngừng chỉnh, để kéo thanh trượt không bị khựng.
+  useEffect(() => {
+    if (!prefsLoaded.current) return;
+    const timer = setTimeout(() => savePrefs(prefs), 250);
+    return () => clearTimeout(timer);
+  }, [prefs]);
 
   const me = state?.members.find(m => m.slot === slot);
   const partner = state?.members.find(m => m.slot !== slot);
@@ -38,10 +67,36 @@ export default function Room({ code }: { code: string }) {
     toastTimer.current = setTimeout(() => setToast(""), 3200);
   }, []);
 
+  /* Thả tim: tim của mình bay lên ngay khi bấm, tim của người kia tới qua máy chủ. */
+  const [hearts, setHearts] = useState<{ id: number; x: number; from: Slot }[]>([]);
+  const addHeart = useCallback((from: Slot) => {
+    const id = Date.now() + Math.random();
+    setHearts(h => [...h.slice(-20), { id, x: 20 + Math.random() * 60, from }]);
+    setTimeout(() => setHearts(h => h.filter(x => x.id !== id)), 1900);
+  }, []);
+  useEffect(() => room.listen("heart", data => {
+    const from = ((data as { from?: Slot })?.from ?? 0) as Slot;
+    if (from !== slot) addHeart(from);
+  }), [room.listen, slot, addHeart]);
+
   const act = useCallback(async (body: Record<string, unknown>) => {
-    try { await room.action(body); return true; }
-    catch (e) { notify(errorText(e)); return false; }
-  }, [room.action, notify]);
+    if (body.type === "heart") addHeart(slot);
+    const guess = stateRef.current ? guessPatch(body, stateRef.current) : null;
+    if (guess) {
+      inflight.current++;
+      if (patchTimer.current) clearTimeout(patchTimer.current);
+      setPatch(p => ({ ...p, ...guess, style: { ...p?.style, ...guess.style } }));
+    }
+    let ok = true;
+    try { await room.action(body); }
+    catch (e) { notify(errorText(e)); ok = false; }
+    if (guess && --inflight.current === 0) {
+      // Thành công: giữ thêm một nhịp cho tới khi trạng thái mới từ máy chủ về tới nơi.
+      if (ok) patchTimer.current = setTimeout(() => setPatch(null), 500);
+      else setPatch(null);
+    }
+    return ok;
+  }, [room.action, notify, addHeart, slot]);
 
   /* Bật/tắt micro và camera */
   useEffect(() => {
@@ -65,6 +120,36 @@ export default function Room({ code }: { code: string }) {
     enabled: room.status === "ok" && room.connected && !!partner?.online,
     offerer: slot === 0, local: camera.stream, ice: room.ice, send: sendSignal, listen: listenSignal,
   });
+
+  /*
+   * Hình dự phòng: hai máy ở sau mạng chặn kết nối trực tiếp (nhiều mạng 4G, mạng công ty) thì không
+   * thấy được nhau. Chờ vài giây mà chưa nối được thì gửi ảnh nhỏ của mình qua máy chủ, vài khung mỗi giây,
+   * để hai người vẫn nhìn thấy nhau mà tạo dáng. Nối trực tiếp được thì tự dừng.
+   */
+  const relaying = room.status === "ok" && room.connected && !!partner?.online && peer.state !== "connected" && camera.state === "live" && prefs.cam;
+  useEffect(() => {
+    if (!relaying) return;
+    const canvas = document.createElement("canvas");
+    let busy = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = setTimeout(() => {
+      timer = setInterval(() => {
+        const video = captureRef.current;
+        if (busy || document.hidden || !video?.videoWidth) return;
+        const scale = 320 / Math.max(video.videoWidth, video.videoHeight);
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+        canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", 0.5).split(",")[1] || "";
+        if (!data || data.length > 38_000) return;
+        busy = true;
+        room.action({ type: "frame", data }).catch(() => {}).finally(() => { busy = false; });
+      }, 200);
+    }, 4000);
+    return () => { clearTimeout(start); if (timer) clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [relaying, room.action]);
+  const onFrame = useCallback((fn: (jpegBase64: string) => void) => room.listen("frame", data => { if (typeof data === "string") fn(data); }), [room.listen]);
 
   /* Tiếng của người kia phát qua một thẻ audio riêng, vì trình duyệt có thể chặn tự phát tiếng. */
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -127,15 +212,6 @@ export default function Room({ code }: { code: string }) {
     return s.up[who][i] ? photoUrl(state.shareId, s.id, who, i) : null;
   }, [state, slot, mine]);
 
-  /* Thả tim */
-  const [hearts, setHearts] = useState<{ id: number; x: number; from: Slot }[]>([]);
-  useEffect(() => room.listen("heart", data => {
-    const id = Date.now() + Math.random();
-    const from = ((data as { from?: Slot })?.from ?? 0) as Slot;
-    setHearts(h => [...h.slice(-20), { id, x: 20 + Math.random() * 60, from }]);
-    setTimeout(() => setHearts(h => h.filter(x => x.id !== id)), 1900);
-  }), [room.listen]);
-
   /* Tên và nơi ở */
   const [profileOpen, setProfileOpen] = useState(false);
   const askedProfile = useRef(false);
@@ -147,9 +223,9 @@ export default function Room({ code }: { code: string }) {
   }, [room.status, state]);
 
   const ctx: RoomCtx | null = useMemo(() => (state ? {
-    code, state, slot, me, partner, camera, remote: peer.remote, peerConnecting: peer.state === "connecting",
+    code, state, slot, me, partner, camera, remote: peer.remote, peerConnecting: peer.state === "connecting", peerConnected: peer.state === "connected", onFrame,
     prefs, setPrefs, act, notify, serverNow: room.serverNow, shotSrc, editProfile: () => setProfileOpen(true),
-  } : null), [code, state, slot, me, partner, camera, peer.remote, peer.state, prefs, setPrefs, act, notify, room.serverNow, shotSrc]);
+  } : null), [code, state, slot, me, partner, camera, peer.remote, peer.state, onFrame, prefs, setPrefs, act, notify, room.serverNow, shotSrc]);
 
   // Thẻ video dùng để chụp và thẻ audio phải có mặt ngay từ đầu, kể cả khi còn đang vào phòng:
   // camera có thể sẵn sàng trước khi máy chủ trả lời.
@@ -179,7 +255,7 @@ export default function Room({ code }: { code: string }) {
       <div className="hearts pointer-events-none fixed inset-0 z-40 overflow-hidden" aria-hidden>
         {hearts.map(h => <span key={h.id} className={`absolute bottom-[12%] text-[2.6rem] animate-[float_1.9s_ease-out_both] ${h.from === 0 ? "is-a text-red" : "is-b text-blue"}`} style={{ left: `${h.x}%` }}>♥</span>)}
       </div>
-      {toast && <div className={`toast ${FLOATY} bottom-6 bg-ink animate-[rise_0.2s_ease-out]`} role="status">{toast}</div>}
+      {toast && <div className={`toast ${FLOATY} bottom-6 bg-ink dock:bottom-[124px] animate-[rise_0.2s_ease-out]`} role="status">{toast}</div>}
       {profileOpen && <ProfileModal ctx={ctx} onClose={() => setProfileOpen(false)} />}
     </>
   );

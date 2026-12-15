@@ -3,11 +3,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PublicMember, RoomState, Slot } from "@/lib/shared";
 import type { Camera } from "@/lib/client/media";
 import { drawMirrored, useAttach } from "@/lib/client/media";
-import { applyBeauty, detectFaces, hasBeauty, needsFace, type Beauty } from "@/lib/client/beauty";
+import { applyBeauty, detectFaces, hasBeauty, needsFace, type Beauty, type Face } from "@/lib/client/beauty";
 import type { Prefs } from "@/lib/client/api";
 import { useSpeaking } from "@/lib/client/voice";
 import { composeStrip, fontsReady, loadImage, type StripInput } from "@/lib/client/compose";
-import type { FilterId, FrameId, LayoutId } from "@/lib/shared";
+import type { EffectId, FilterId, FrameId, LayoutId, Sticker } from "@/lib/shared";
+import { drawStickers, loadDecors } from "@/lib/client/decor";
 import { Icon, PersonArt, Spinner, btn, ICON_BTN, roundBtn } from "../ui";
 
 /** Mọi thứ các màn hình trong phòng cần dùng chung. */
@@ -20,6 +21,9 @@ export interface RoomCtx {
   camera: Camera;
   remote: MediaStream | null;
   peerConnecting: boolean;
+  peerConnected: boolean;
+  /** Nhận hình dự phòng của người kia (JPEG dạng base64) khi hai máy không nối trực tiếp được. */
+  onFrame: (fn: (jpegBase64: string) => void) => () => void;
   prefs: Prefs;
   setPrefs: (p: Partial<Prefs>) => void;
   act: (body: Record<string, unknown>) => Promise<boolean>;
@@ -76,6 +80,21 @@ export function PersonTile({ ctx, slot, side, labelAt = "bottom-left", shape = "
   const ref = useAttach(showVideo ? stream : null);
   const micOn = isMe ? ctx.prefs.mic && ctx.camera.hasMic : !!member?.online && member.mic;
   const speaking = useSpeaking(stream, micOn);
+  // Chưa nối trực tiếp được thì hiện hình dự phòng đi qua máy chủ.
+  const [relayed, setRelayed] = useState(false);
+  const relayRef = useRef<HTMLImageElement | null>(null);
+  const wantRelay = !isMe && !ctx.peerConnected && !!member?.online && !!member.ready;
+  useEffect(() => {
+    if (!wantRelay) { setRelayed(false); return; }
+    let stale: ReturnType<typeof setTimeout> | null = null;
+    const stop = ctx.onFrame(data => {
+      if (relayRef.current) relayRef.current.src = `data:image/jpeg;base64,${data}`;
+      setRelayed(true);
+      if (stale) clearTimeout(stale);
+      stale = setTimeout(() => setRelayed(false), 3000);
+    });
+    return () => { stop(); if (stale) clearTimeout(stale); };
+  }, [wantRelay, ctx.onFrame]);
   const showMicOff = !micOn && (isMe ? ctx.camera.state === "live" : !!member?.online);
 
   let note: ReactNode = null;
@@ -83,13 +102,15 @@ export function PersonTile({ ctx, slot, side, labelAt = "bottom-left", shape = "
   else if (isMe && !ctx.prefs.cam) note = <span className={TILE_NOTE}>Camera đang tắt</span>;
   else if (!isMe && member && !member.online) note = <span className={TILE_NOTE}>{member.name || "Người ấy"} đang mất kết nối…</span>;
   else if (!isMe && member && !member.ready) note = <span className={TILE_NOTE}>{member.name || "Người ấy"} chưa bật camera</span>;
-  else if (!isMe && member?.ready && !stream) note = <span className={TILE_NOTE}><Spinner /> Đang nối hình…</span>;
+  else if (!isMe && member?.ready && !ctx.peerConnected && !relayed) note = <span className={TILE_NOTE}><Spinner /> Đang nối hình…</span>;
 
   return (
     <div className={`${TILE} ${TILE_SHAPE[shape]} ${side === 0 ? "is-a bg-[#e9e7e2]" : "is-b bg-[#dcdad4]"} ${speaking ? "is-speaking after:opacity-100" : "after:opacity-0"}`}
       style={shape === "lobby" && side === 1 ? { animationDelay: "0.08s" } : undefined}>
       <PersonArt side={side} className="tile-art absolute inset-0" />
       <video ref={ref} className={`tile-video absolute inset-0 size-full -scale-x-100 bg-black object-cover transition-opacity duration-250 ${shape === "solo" ? "object-[center_38%]" : ""}`} playsInline muted autoPlay style={{ opacity: showVideo ? 1 : 0 }} />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {wantRelay && <img ref={relayRef} alt="" className={`tile-video tile-relay absolute inset-0 size-full -scale-x-100 bg-black object-cover ${shape === "solo" ? "object-[center_38%]" : ""}`} style={{ opacity: relayed ? 1 : 0 }} />}
       {isMe && showVideo && hasBeauty(ctx.prefs.look) && <BeautyPreview videoRef={ref} look={ctx.prefs.look} className={shape === "solo" ? "object-[center_38%]" : ""} />}
       {note && <div className="absolute inset-0 z-2 flex items-center justify-center p-5">{note}</div>}
       <span className={`tile-label at-${labelAt} absolute z-3 inline-flex max-w-[calc(100%-24px)] items-center gap-1.5 overflow-hidden rounded-[2px] bg-ink px-[10px] py-1 text-[0.84rem] font-medium text-ellipsis whitespace-nowrap text-white max-md:px-[7px] max-md:py-[3px] max-md:text-[0.74rem] [&>svg]:flex-none [&>svg]:text-[#ff8d7e] ${LABEL_AT[labelAt]}`} title={showMicOff ? "Đang tắt micro" : undefined}>
@@ -112,7 +133,12 @@ function BeautyPreview({ videoRef, look, className = "" }: { videoRef: React.Ref
   const [shown, setShown] = useState(false);
 
   useEffect(() => {
-    const SIZE = 400;
+    // Chỉnh ảnh chạy chung luồng với giao diện, nên phải nhường chỗ cho thao tác bấm:
+    // máy yếu thì tự giảm cỡ ảnh xem trước, và luôn nghỉ lâu hơn thời gian vừa làm.
+    const SIZES = [400, 320, 256];
+    let level = window.matchMedia("(pointer: coarse)").matches ? 1 : 0;
+    let slow = 0;
+    let faces: Face[] = [], facesAt = 0, facesSize = 0;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const work = document.createElement("canvas");
@@ -120,17 +146,28 @@ function BeautyPreview({ videoRef, look, className = "" }: { videoRef: React.Ref
       if (stopped) return;
       const started = performance.now();
       const video = videoRef.current, out = canvasRef.current;
+      const size = SIZES[level];
+      let drawn = false;
       try {
-        if (video && out && !document.hidden && drawMirrored(video, work, SIZE)) {
+        if (video && out && !document.hidden && drawMirrored(video, work, size)) {
           const l = lookRef.current;
-          applyBeauty(work, l, needsFace(l) ? await detectFaces(work) : []);
+          // Dò khuôn mặt là bước nặng nhất: dùng lại kết quả cũ trong một nhịp ngắn.
+          if (!needsFace(l)) faces = [];
+          else if (facesSize !== size || started - facesAt > 140) { faces = await detectFaces(work); facesAt = started; facesSize = size; }
+          applyBeauty(work, l, faces);
           if (stopped) return;
-          if (out.width !== SIZE) { out.width = out.height = SIZE; }
+          if (out.width !== size) { out.width = out.height = size; }
           out.getContext("2d")!.drawImage(work, 0, 0);
           setShown(true);
+          drawn = true;
         }
       } catch { /* bỏ qua khung hình lỗi */ }
-      timer = setTimeout(tick, Math.max(30, 80 - (performance.now() - started)));
+      const cost = performance.now() - started;
+      if (drawn) {
+        slow = cost > 45 ? slow + 1 : 0;
+        if (slow >= 8 && level < SIZES.length - 1) { level++; slow = 0; }
+      }
+      timer = setTimeout(tick, Math.min(250, Math.max(50, cost * 1.5)));
     };
     tick();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
@@ -183,6 +220,10 @@ export interface StripSpec {
   filter: FilterId;
   caption: string;
   date: string;
+  effects?: EffectId[];
+  stickers?: Sticker[];
+  /** Nhãn đang được chọn để chỉnh: chỉ đánh dấu trên màn hình, không có trong ảnh tải về. */
+  selected?: string | null;
   left: (string | null)[];
   right: (string | null)[];
   /** Chỉ một người chụp: ảnh nằm ở `left`, mỗi ô một ảnh nguyên. */
@@ -205,24 +246,46 @@ export function useStrip(spec: StripSpec) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  const effects = spec.effects || [], stickers = spec.stickers || [];
+  const effectsKey = effects.join(",");
   const input: StripInput | null = images && images.key === key
-    ? { frame: spec.frame, layout: spec.layout, filter: spec.filter, caption: spec.caption, date: spec.date, left: images.left, right: images.right, solo: !!spec.solo }
+    ? { frame: spec.frame, layout: spec.layout, filter: spec.filter, effects, stickers, caption: spec.caption, date: spec.date, left: images.left, right: images.right, solo: !!spec.solo }
     : null;
 
+  // Dải ảnh chưa có nhãn được vẽ một lần và giữ lại; kéo nhãn chỉ phải vẽ lại lớp nhãn bên trên.
+  const baseRef = useRef<HTMLCanvasElement | null>(null);
+  const [baseVersion, setBaseVersion] = useState(0);
   useEffect(() => {
     if (!input) return;
     let cancelled = false;
     fontsReady(input.frame).then(() => {
-      const target = canvasRef.current;
-      if (cancelled || !target) return;
-      const drawn = composeStrip(input, 900);
-      target.width = drawn.width;
-      target.height = drawn.height;
-      target.getContext("2d")!.drawImage(drawn, 0, 0);
+      if (cancelled) return;
+      baseRef.current = composeStrip({ ...input, stickers: [] }, 900);
+      setBaseVersion(v => v + 1);
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [images, spec.frame, spec.layout, spec.filter, spec.caption, spec.date]);
+  }, [images, spec.frame, spec.layout, spec.filter, effectsKey, spec.caption, spec.date]);
+
+  // Hình của các nhãn đang dán nạp xong thì vẽ lại.
+  const [decorVersion, setDecorVersion] = useState(0);
+  const decorKeys = stickers.map(s => s.k).sort().join(",");
+  useEffect(() => {
+    if (!decorKeys) return;
+    let cancelled = false;
+    loadDecors(decorKeys.split(",")).then(() => { if (!cancelled) setDecorVersion(v => v + 1); });
+    return () => { cancelled = true; };
+  }, [decorKeys]);
+
+  useEffect(() => {
+    const base = baseRef.current, target = canvasRef.current;
+    if (!base || !target) return;
+    if (target.width !== base.width || target.height !== base.height) { target.width = base.width; target.height = base.height; }
+    const ctx = target.getContext("2d")!;
+    ctx.drawImage(base, 0, 0);
+    drawStickers(ctx, stickers, base.width, base.height, spec.selected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseVersion, decorVersion, spec.stickers, spec.selected]);
 
   return { canvasRef, input };
 }

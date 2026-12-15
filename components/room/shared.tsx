@@ -64,7 +64,7 @@ export const TILE_SHAPE = {
   stage: "aspect-square rounded-none",
   solo: "aspect-[4/3] rounded-none",
 };
-export const TILE_NOTE = "tile-note inline-flex max-w-[280px] flex-col items-center gap-[10px] rounded-[4px] bg-[rgba(20,20,20,0.86)] px-[14px] py-[10px] text-center text-[0.9rem] text-white max-md:px-[10px] max-md:py-2 max-md:text-[0.78rem]";
+export const TILE_NOTE = "tile-note inline-flex max-w-[280px] flex-col items-center gap-[10px] rounded-[4px] bg-[rgba(20,20,20,0.86)] px-[14px] py-[10px] text-center text-[0.9rem] text-[#fff] max-md:px-[10px] max-md:py-2 max-md:text-[0.78rem]";
 const LABEL_AT = {
   "bottom-left": "bottom-3 left-3 max-md:bottom-1.5 max-md:left-1.5",
   "top-left": "top-3 left-3 max-md:top-1.5 max-md:left-1.5",
@@ -106,7 +106,7 @@ export function PersonTile({ ctx, slot, side, labelAt = "bottom-left", shape = "
   else if (!isMe && member?.ready && !ctx.peerConnected && !relayed) note = <span className={TILE_NOTE}><Spinner /> Đang nối hình…</span>;
 
   return (
-    <div className={`${TILE} ${TILE_SHAPE[shape]} ${side === 0 ? "is-a bg-[#e9e7e2]" : "is-b bg-[#dcdad4]"} ${speaking ? "is-speaking after:opacity-100" : "after:opacity-0"}`}
+    <div className={`${TILE} ${TILE_SHAPE[shape]} ${side === 0 ? "is-a bg-[#e3e8f3]" : "is-b bg-[#d6ddec]"} ${speaking ? "is-speaking after:opacity-100" : "after:opacity-0"}`}
       style={shape === "lobby" && side === 1 ? { animationDelay: "0.08s" } : undefined}>
       <PersonArt side={side} className="tile-art absolute inset-0" />
       <video ref={ref} className={`tile-video absolute inset-0 size-full -scale-x-100 bg-black object-cover transition-opacity duration-250 ${shape === "solo" ? "object-[center_38%]" : ""}`} playsInline muted autoPlay style={{ opacity: showVideo ? 1 : 0 }} />
@@ -201,8 +201,8 @@ export function Modal({ title, onClose, wide = false, children }: { title: strin
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="modal-back fixed inset-0 z-50 grid place-items-center bg-[rgba(20,20,20,0.6)] p-5 animate-[fade_0.15s] max-xs:p-3 short:p-[10px]!" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal max-h-[calc(var(--vh)-40px)] overflow-auto rounded-[6px] bg-white p-[22px] max-xs:max-h-[calc(var(--vh)-24px)] max-xs:px-4 max-xs:py-[18px] short:max-h-[calc(var(--vh)-20px)]! short:px-[18px]! short:py-[14px]! ${wide ? "w-[min(100%,560px)] short:w-[min(100%,640px)]!" : "w-[min(100%,400px)]"}`} role="dialog" aria-modal="true" aria-label={title}>
+    <div className="modal-back fixed inset-0 z-50 grid place-items-center bg-[rgba(3,4,7,0.62)] p-5 animate-[fade_0.15s] max-xs:p-3 short:p-[10px]!" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`modal max-h-[calc(var(--vh)-40px)] overflow-auto rounded-[6px] border-[1.5px] border-ink bg-white shadow-[0_40px_80px_-30px_rgba(21,88,201,0.6)] animate-[pop-in_0.2s_ease-out_both] p-[22px] max-xs:max-h-[calc(var(--vh)-24px)] max-xs:px-4 max-xs:py-[18px] short:max-h-[calc(var(--vh)-20px)]! short:px-[18px]! short:py-[14px]! ${wide ? "w-[min(100%,560px)] short:w-[min(100%,640px)]!" : "w-[min(100%,400px)]"}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="mb-[10px] flex items-center justify-between gap-3">
           <h3 className="text-[1.15rem] font-bold">{title}</h3>
           <button type="button" className={ICON_BTN} onClick={onClose} aria-label="Đóng"><Icon name="x" /></button>

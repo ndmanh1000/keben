@@ -26,7 +26,7 @@ function tickOf(ctx: RoomCtx): Tick {
   return { stage: "pause", shot: s.shots - 1, number: 0 };
 }
 
-const COUNT = `count pointer-events-none absolute inset-0 z-5 grid place-items-center ${DISPLAY} leading-none text-white [text-shadow:0_4px_30px_rgba(0,0,0,0.55)]`;
+const COUNT = `count pointer-events-none absolute inset-0 z-5 grid place-items-center ${DISPLAY} leading-none text-[#fff] [text-shadow:0_4px_30px_rgba(0,0,0,0.55)]`;
 const SHOT = "size-full min-h-0 object-cover";
 
 export default function Shooting({ ctx }: { ctx: RoomCtx }) {
@@ -90,7 +90,7 @@ export default function Shooting({ ctx }: { ctx: RoomCtx }) {
               return (
                 <div key={i} className={`recent-item grid overflow-hidden max-lg:min-w-0 max-lg:flex-1 ${solo !== undefined ? "aspect-[4/3] grid-cols-1" : "aspect-[2.9] grid-cols-2 gap-0.5 max-lg:aspect-[2] short:aspect-[2]!"} ${a || b
                   ? "has-photo border-[3px] border-white bg-white shadow-[0_1px_3px_rgba(0,0,0,0.25)] animate-[rise_0.3s_ease-out]"
-                  : "border-[1.5px] border-dashed border-[#b5b2aa]"}`}>
+                  : "border-[1.5px] border-dashed border-line"}`}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {a ? <img src={a} alt="" className={SHOT} /> : <span className={SHOT} />}
                   {/* eslint-disable-next-line @next/next/no-img-element */}

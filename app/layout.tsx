@@ -24,6 +24,10 @@ import "@fontsource/playfair-display/latin-900.css";
 import "@fontsource/playfair-display/vietnamese-700-italic.css";
 import "@fontsource/playfair-display/latin-700-italic.css";
 import "@fontsource/lilita-one/latin-400.css";
+import "@fontsource-variable/fraunces/full.css";
+import "@fontsource-variable/fraunces/full-italic.css";
+import "@fontsource/patrick-hand/vietnamese-400.css";
+import "@fontsource/patrick-hand/latin-400.css";
 import "./globals.css";
 
 /**
@@ -50,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#ffffff" };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#fbfcff" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

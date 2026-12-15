@@ -38,9 +38,10 @@ type BtnKind = "ink" | "red" | "outline" | "white" | "ghost";
 type BtnSize = "sm" | "md" | "lg" | "xl";
 
 const BTN_KIND: Record<BtnKind, string> = {
-  ink: "bg-ink text-white border-ink not-disabled:hover:bg-white not-disabled:hover:text-ink",
-  red: "bg-red text-white border-transparent not-disabled:hover:bg-red-dark",
-  outline: "bg-white text-ink border-ink not-disabled:hover:bg-ink not-disabled:hover:text-white",
+  // Nút có "độ dày" như nút bấm thật trên máy chụp ảnh: rê chuột thì nhô lên, nhấn xuống thì lún.
+  ink: "bg-ink text-white border-ink shadow-[0_3px_0_var(--color-azure)] not-disabled:hover:-translate-y-px not-disabled:hover:shadow-[0_4px_0_var(--color-azure)] not-disabled:active:shadow-[0_1px_0_var(--color-azure)]",
+  red: "bg-lime text-ink border-ink shadow-[0_3px_0_var(--color-ink)] not-disabled:hover:-translate-y-px not-disabled:hover:shadow-[0_4px_0_var(--color-ink),0_16px_30px_-12px_rgba(21,88,201,0.55)] not-disabled:active:shadow-[0_1px_0_var(--color-ink)]",
+  outline: "bg-transparent text-ink border-ink not-disabled:hover:bg-ink not-disabled:hover:text-white",
   white: "bg-white text-ink border-transparent",
   ghost: "bg-transparent text-ink border-transparent not-disabled:hover:bg-paper",
 };
@@ -49,12 +50,12 @@ const BTN_SIZE: Record<BtnSize, string> = {
   md: "px-[18px] py-[11px] text-[0.97rem] font-semibold leading-tight",
   lg: "px-[22px] py-[14px] text-base font-semibold leading-tight",
   // Nút chụp: chữ lớn, có vệt sáng lướt qua khi bấm được.
-  xl: "relative overflow-hidden w-full px-5 py-[14px] font-display font-extrabold tracking-[-0.025em] text-xl leading-[1.35] after:absolute after:inset-y-0 after:left-[-40%] after:w-[30%] after:bg-[linear-gradient(100deg,transparent,rgba(255,255,255,0.45),transparent)] after:content-[''] not-disabled:after:animate-[shine_2.8s_ease-in-out_infinite] disabled:after:hidden",
+  xl: "relative overflow-hidden w-full px-5 py-[14px] font-display font-bold tracking-[0.005em] text-[1.3rem] leading-[1.35] after:absolute after:inset-y-0 after:left-[-40%] after:w-[30%] after:bg-[linear-gradient(100deg,transparent,rgba(255,255,255,0.7),transparent)] after:content-[''] not-disabled:after:animate-[shine_2.8s_ease-in-out_infinite] disabled:after:hidden",
 };
 
 /** Class cho nút bấm. Các tên `btn`, `btn-*` chỉ để nhận diện, không mang kiểu dáng. */
 export function btn(kind: BtnKind, size: BtnSize = "md", extra = ""): string {
-  return `btn btn-${kind} btn-${size} inline-flex items-center justify-center gap-[9px] rounded-[4px] border-[1.5px] whitespace-nowrap transition-colors duration-100 not-disabled:active:translate-y-px disabled:opacity-40 ${BTN_KIND[kind]} ${BTN_SIZE[size]} ${extra}`.trim();
+  return `btn btn-${kind} btn-${size} inline-flex items-center justify-center gap-[9px] rounded-[3px] border-[1.5px] whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 not-disabled:active:translate-y-[2px] disabled:opacity-40 ${BTN_KIND[kind]} ${BTN_SIZE[size]} ${extra}`.trim();
 }
 
 /** Nút tròn chỉ có biểu tượng. */
@@ -62,9 +63,9 @@ export function roundBtn(kind: "plain" | "heart" | "off" = "plain", extra = ""):
   const look = {
     plain: "border-ink bg-white hover:bg-ink hover:text-white",
     heart: "is-heart border-ink bg-white text-red hover:border-red hover:bg-red hover:text-white",
-    off: "is-off border-red bg-red text-white",
+    off: "is-off border-red-dark bg-red-dark text-white",
   }[kind];
-  return `round-btn grid size-[46px] place-items-center rounded-full border-[1.5px] disabled:opacity-45 ${look} ${extra}`.trim();
+  return `round-btn grid size-[46px] place-items-center rounded-full border transition-[color,background-color,border-color,transform] duration-150 not-disabled:hover:-translate-y-0.5 disabled:opacity-45 ${look} ${extra}`.trim();
 }
 
 /** Chữ tiêu đề: Bricolage Grotesque đậm, khít chữ. */
@@ -72,16 +73,16 @@ export const DISPLAY = "font-display font-extrabold tracking-[-0.025em]";
 
 export const PAGE = "page mx-auto flex min-h-(--vh) max-w-[1180px] flex-col px-9 pb-12 max-md:px-[18px] max-md:pb-9 max-xs:px-[14px] max-xs:pb-8 short:pb-5!";
 export const PAGE_SHOOT = "page mx-auto flex min-h-(--vh) max-w-[1180px] flex-col px-9 pb-7 max-md:px-[18px] max-md:pb-9 max-xs:px-[14px] max-xs:pb-8 short:pb-5!";
-export const TOPBAR = "topbar sticky top-0 z-30 mb-7 flex items-center justify-between gap-4 border-b-2 border-ink bg-white py-4 max-md:mb-5 max-md:py-[14px] short:mb-3! short:py-2!";
+export const TOPBAR = "topbar sticky top-0 z-30 mb-7 flex items-center justify-between gap-4 border-b-[1.5px] border-ink bg-white py-4 max-md:mb-5 max-md:py-[14px] short:mb-3! short:py-2!";
 export const PRESENCE = "presence min-w-0 text-right text-[0.92rem] text-muted max-md:text-[0.8rem] max-xs:text-[0.74rem]";
 
-export const INPUT = "input w-full rounded-[4px] border-[1.5px] border-ink bg-white px-[14px] py-3 text-base placeholder:text-faint focus:outline-none focus:shadow-[0_0_0_3px_var(--color-yellow)]";
+export const INPUT = "input w-full rounded-[3px] border-[1.5px] border-ink bg-white px-[14px] py-3 text-base placeholder:text-faint focus:outline-none focus:shadow-[0_0_0_3px_var(--color-lime)]";
 export const INPUT_CODE = `${INPUT} tracking-[0.06em] uppercase placeholder:tracking-normal placeholder:normal-case`;
 export const LINK_BTN = "link-btn bg-transparent px-[10px] py-3 font-semibold underline underline-offset-4";
 export const ICON_BTN = "icon-btn inline-flex rounded-[4px] bg-transparent p-1.5 hover:bg-paper";
-export const LEAD = "lead max-w-[33em] text-[1.08rem] text-muted";
+export const LEAD = "lead max-w-[33em] text-[1.08rem] leading-[1.7] text-muted";
 export const FORM_ERROR = "form-error mt-3 flex items-center gap-2 text-[0.92rem] font-semibold text-red-dark";
-export const OPTION_TITLE = "mb-2 text-[0.9rem] font-semibold";
+export const OPTION_TITLE = "mb-2 text-[0.92rem] font-bold";
 export const STATUS = "status flex max-w-[34em] flex-1 flex-col items-start justify-center gap-[10px] py-[60px]";
 export const STATUS_TITLE = `${DISPLAY} text-[clamp(1.7rem,3.6vw,2.3rem)] leading-[1.15]`;
 export const STATUS_ACTIONS = "status-actions mt-3 flex flex-wrap gap-2";
@@ -105,7 +106,7 @@ export function Logo({ href = "/", small = false }: { href?: string | null; smal
   const cls = `logo inline-flex shrink-0 items-center gap-[9px] ${DISPLAY} leading-tight whitespace-nowrap pointer-coarse:py-1.5 ${small ? "text-[1.15rem] text-ink" : "text-[1.4rem]"}`;
   const inner = (
     <>
-      <span className="inline-flex gap-[3px]" aria-hidden><i className={`${bar} bg-ink`} /><i className={`${bar} bg-red`} /></span>
+      <span className="inline-flex gap-[3px]" aria-hidden><i className={`${bar} bg-azure`} /><i className={`${bar} bg-lime`} /></span>
       <span>Kề Bên</span>
     </>
   );
@@ -114,8 +115,8 @@ export function Logo({ href = "/", small = false }: { href?: string | null; smal
 
 /* Màu nền và màu hình người: [nhạt | đậm][bên trái | bên phải] */
 const ART = [
-  ["is-a bg-[#e9e7e2] [--figure:#b4b1a9]", "is-b bg-[#dcdad4] [--figure:#a19e96]"],
-  ["is-a bg-yellow [--figure:var(--color-ink)]", "is-b bg-[#efede7] [--figure:var(--color-red)]"],
+  ["is-a bg-[#e3e8f3] [--figure:#aeb8cd]", "is-b bg-[#d6ddec] [--figure:#9aa6bf]"],
+  ["is-a bg-azure [--figure:#fbfcff]", "is-b bg-lime [--figure:#030407]"],
 ];
 
 /** Hình người cách điệu, dùng khi chưa có hình thật. `pose` đổi dáng để các ô không giống hệt nhau. */
@@ -147,18 +148,25 @@ const SHOT = [
 ];
 
 /** Dải ảnh mẫu vẽ bằng HTML ở đầu trang chủ. Tấm phía trước tự "chụp" lần lượt từng kiểu. */
-export function Strip({ rows, front = false, caption = "Hà Nội ♡ Melbourne", date }: {
+export function Strip({ rows, front = false, caption = "Hà Nội ♡ Melbourne", date, clips = [] }: {
   rows: number; front?: boolean; caption?: string; date?: string;
+  /** Video ngắn phát trong từng ô, theo thứ tự trái → phải, trên → dưới. Ít video hơn số ô thì dùng lặp lại; không có thì vẽ hình người. */
+  clips?: string[];
 }) {
   const place = front
-    ? "is-front top-0 left-[6%] bg-ink text-white [transform:rotate(-4deg)] shadow-[0_1px_2px_rgba(0,0,0,0.25),0_22px_30px_-20px_rgba(0,0,0,0.5)] animate-[drop-front_0.8s_0.1s_cubic-bezier(0.2,0.8,0.2,1)_both] max-md:left-[2%]"
-    : "is-back top-[34px] right-0 bg-white text-ink [transform:rotate(7deg)] shadow-[inset_0_0_0_1px_var(--color-line),0_22px_30px_-20px_rgba(0,0,0,0.4)] animate-[drop-back_0.8s_0.25s_cubic-bezier(0.2,0.8,0.2,1)_both]";
+    ? "is-front top-0 left-[6%] bg-ink text-white [transform:rotate(-4deg)] shadow-[0_1px_2px_rgba(3,4,7,0.25),0_30px_50px_-26px_rgba(21,88,201,0.75)] animate-[drop-front_0.8s_0.1s_cubic-bezier(0.2,0.8,0.2,1)_both,sway-front_7s_1.2s_ease-in-out_infinite] max-md:left-[2%]"
+    : "is-back top-[34px] right-0 bg-white text-ink [transform:rotate(7deg)] shadow-[inset_0_0_0_1px_var(--color-line),0_22px_30px_-20px_rgba(3,4,7,0.35)] animate-[drop-back_0.8s_0.25s_cubic-bezier(0.2,0.8,0.2,1)_both,sway-back_8s_1.4s_ease-in-out_infinite]";
   return (
-    <div className={`strip-mock absolute w-[250px] px-3 pt-3 max-lg:w-[210px] max-md:w-[172px] max-md:px-[9px] max-md:pt-[9px] ${place}`} aria-hidden>
+    <div className={`strip-mock absolute w-[250px] px-3 pt-3 before:absolute before:-top-[13px] before:left-1/2 before:z-1 before:h-[26px] before:w-[92px] before:-translate-x-1/2 before:bg-[rgba(212,255,36,0.82)] before:content-[''] max-md:before:w-[70px] ${front ? "before:-rotate-3" : "before:rotate-2"} max-lg:w-[210px] max-md:w-[172px] max-md:px-[9px] max-md:pt-[9px] ${place}`} aria-hidden>
       {Array.from({ length: rows }, (_, i) => (
-        <div className={`mb-2 grid grid-cols-2 gap-[3px] ${front ? "bg-[#262626]" : ""}`} key={i}>
-          <PersonArt side={0} pose={i} bold className={`aspect-[1.12] ${front ? SHOT[i % 4] : ""}`} />
-          <PersonArt side={1} pose={i + 2} bold className={`aspect-[1.12] ${front ? SHOT[i % 4] : ""}`} />
+        <div className={`mb-2 grid grid-cols-2 gap-[3px] ${front ? "bg-[#1a2030]" : ""}`} key={i}>
+          {([0, 1] as const).map(side => {
+            const clip = clips.length ? clips[(i * 2 + side) % clips.length] : null;
+            const shot = front ? SHOT[i % 4] : "";
+            return clip
+              ? <video key={side} src={clip} className={`aspect-[1.12] w-full bg-ink object-cover ${shot}`} autoPlay muted loop playsInline preload="metadata" disablePictureInPicture />
+              : <PersonArt key={side} side={side} pose={i + side * 2} bold className={`aspect-[1.12] ${shot}`} />;
+          })}
         </div>
       ))}
       <div className="flex justify-between gap-2 overflow-hidden pt-[3px] pb-3 text-[0.68rem] whitespace-nowrap max-md:text-[0.56rem]"><span>{caption}</span>{date && <span>{date}</span>}</div>
@@ -173,10 +181,10 @@ export function Spinner({ size = 18 }: { size?: number }) {
 /** Kiểu dáng một lựa chọn: rời từng nút, nút nhỏ, hoặc dính liền như công tắc gạt. */
 export function chip(on: boolean, look: "wrap" | "small" | "segment" = "wrap"): string {
   if (look === "segment") {
-    return `chip -ml-[1.5px] border-[1.5px] border-ink px-1.5 py-[10px] font-medium first:ml-0 first:rounded-l-[4px] last:rounded-r-[4px] ${on ? "is-on bg-ink text-white" : "bg-white not-disabled:hover:bg-paper"}`;
+    return `chip -ml-px border border-ink px-1.5 py-[10px] font-medium first:ml-0 first:rounded-l-[2px] last:rounded-r-[2px] ${on ? "is-on bg-lime text-ink font-bold" : "bg-white not-disabled:hover:bg-paper"}`;
   }
   const size = look === "small" ? "px-3 py-1.5 text-[0.88rem]" : "px-4 py-[9px]";
-  return `chip rounded-[4px] border-[1.5px] font-medium ${size} ${on ? "is-on border-ink bg-ink text-white" : "border-line bg-white not-disabled:hover:border-ink"}`;
+  return `chip rounded-[3px] border-[1.5px] font-medium ${size} ${on ? "is-on border-ink bg-lime text-ink" : "border-line bg-white not-disabled:hover:border-ink"} transition-colors duration-150`;
 }
 
 export function Chips<T extends string | number>({ value, options, onChange, disabled, label, segment = false }: {

@@ -89,7 +89,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
               const isMe = slot === ctx.slot;
               if (!isMe && !partner) {
                 return (
-                  <div className="tile tile-waiting flex aspect-square flex-col items-center justify-center gap-1.5 rounded-[6px] border-[1.5px] border-dashed border-[#9c9a92] bg-paper p-6 text-center animate-[pop-in_0.35s_ease-out_both] max-md:p-3" key={slot}
+                  <div className="tile tile-waiting flex aspect-square flex-col items-center justify-center gap-1.5 rounded-[6px] border-[1.5px] border-dashed border-line bg-paper p-6 text-center animate-[pop-in_0.35s_ease-out_both] max-md:p-3" key={slot}
                     style={i === 1 ? { animationDelay: "0.08s" } : undefined}>
                     <span className="mb-1 grid place-items-center text-muted animate-[tick_2.4s_steps(4)_infinite]"><Icon name="clock" size={28} /></span>
                     <strong className="text-base max-md:text-[0.86rem]">Đang chờ người ấy vào phòng…</strong>
@@ -134,16 +134,16 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
         </section>
 
         <aside className="lobby-side flex flex-col gap-5 max-lg:contents short:flex! short:gap-[14px]!">
-          <div className={`invite rounded-[6px] bg-yellow text-ink animate-[up_0.45s_0.12s_cubic-bezier(0.2,0.7,0.2,1)_both] ${partner ? "max-lg:order-6 short:order-none!" : "max-lg:order-3"}`}>
+          <div className={`invite rounded-[6px] border-[1.5px] border-ink bg-yellow text-ink shadow-[5px_5px_0_var(--color-azure)] animate-[up_0.45s_0.12s_cubic-bezier(0.2,0.7,0.2,1)_both] ${partner ? "max-lg:order-6 short:order-none!" : "max-lg:order-3"}`}>
             <div className="px-[22px] pt-5 pb-[14px]">
               <h2 className="mb-3 text-[1.05rem] font-bold">{partner ? `${partner.name || "Người ấy"} đã vào phòng` : "Mời người ấy"}</h2>
               <span className="block text-[0.74rem] tracking-[0.06em] uppercase">Mã phòng</span>
-              <strong className="invite-code block font-display text-[2.7rem] leading-[1.15] font-extrabold tracking-[0.12em]">{state.code}</strong>
+              <strong className="invite-code block font-display text-[2.7rem] leading-[1.15] font-bold tracking-[0.12em]">{state.code}</strong>
             </div>
             <div className="relative border-t-2 border-dashed border-ink px-[22px] pt-4 pb-5 before:absolute before:top-[-10px] before:left-[-9px] before:size-[18px] before:rounded-full before:bg-white before:content-[''] after:absolute after:top-[-10px] after:right-[-9px] after:size-[18px] after:rounded-full after:bg-white after:content-['']">
               <div className="invite-link flex items-center gap-2 rounded-[4px] border-[1.5px] border-ink bg-white py-1 pr-1 pl-3">
                 <span title={url} className="min-w-0 flex-1 overflow-hidden text-[0.82rem] text-ellipsis whitespace-nowrap">{shown}</span>
-                <button type="button" className={btn("ink", "sm", "not-disabled:hover:bg-ink-2! not-disabled:hover:text-white!")} onClick={copy}>{copied ? <><Icon name="check" size={18} /> Đã chép</> : "Sao chép"}</button>
+                <button type="button" className={btn("ink", "sm")} onClick={copy}>{copied ? <><Icon name="check" size={18} /> Đã chép</> : "Sao chép"}</button>
               </div>
               <div className="mt-[10px] grid grid-cols-3 gap-1.5">
                 <button type="button" className={APP_BTN} onClick={() => shareTo("zalo")}>Zalo</button>

@@ -34,7 +34,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   const [copied, setCopied] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [beautyOpen, setBeautyOpen] = useState(false);
+  const [beautyOpen, setBeautyOpen] = useState(true);     // mở sẵn: chỉnh mặt trước khi chụp là việc ai cũng muốn làm
   const [soloOpen, setSoloOpen] = useState(false);
   const beautyOn = hasBeauty(prefs.look);
   useEffect(() => { setOrigin(window.location.origin); }, []);
@@ -65,7 +65,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   };
 
   const bothReady = state.members.length === 2 && state.members.every(m => m.ready);
-  const start = async (solo = false) => { setStarting(true); await act(solo ? { type: "start", solo: true } : { type: "start" }); setStarting(false); };
+  const start = async (solo = false) => { setStarting(true); await act({ type: "start", ...(solo ? { solo: true } : {}), ...(camera.state === "live" && prefs.cam ? { ready: true } : {}) }); setStarting(false); };
   const canSolo = !partner?.online && camera.state === "live" && prefs.cam;
 
   let hint = "Nút sẽ sáng khi cả hai đã sẵn sàng";
@@ -183,6 +183,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
         <Modal title="Chọn khung rồi mới chụp" onClose={() => setSoloOpen(false)} wide>
           <p className="mb-3 text-muted">Chọn khung cho dải ảnh của bạn. Bấm bắt đầu thì máy mới đếm ngược; chụp xong vẫn đổi khung được.</p>
           <FramePicker frame={state.frame} act={act} />
+          <BeautyPanel look={prefs.look} onChange={look => setPrefs({ look })} className="mt-1! mb-3!" />
           <div className="mt-2 flex flex-wrap justify-end gap-2">
             <button type="button" className={btn("ghost")} onClick={() => setSoloOpen(false)}>Để sau</button>
             <button type="button" className={btn("red")} disabled={!canSolo || starting} onClick={async () => { await start(true); setSoloOpen(false); }}>Bắt đầu chụp</button>
@@ -202,8 +203,8 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
 }
 
 const SLIDERS: { key: keyof Beauty; label: string }[] = [
-  { key: "slim", label: "Thon mặt" },
-  { key: "bright", label: "Làm sáng" },
+  { key: "slim", label: "Bóp mặt" },
+  { key: "bright", label: "Làm trắng" },
   { key: "smooth", label: "Làm mịn" },
   { key: "makeup", label: "Trang điểm" },
 ];
@@ -214,7 +215,7 @@ const PRESETS: { name: string; look: Beauty }[] = [
 ];
 
 /** Bốn thanh chỉnh ảnh. Kết quả hiện ngay trên ô hình của mình và áp vào ảnh khi chụp. */
-function BeautyPanel({ look: saved, onChange }: { look: Beauty; onChange: (look: Beauty) => void }) {
+function BeautyPanel({ look: saved, onChange, className = "" }: { look: Beauty; onChange: (look: Beauty) => void; className?: string }) {
   // Thanh trượt và nút đổi ngay trên bảng này; phần còn lại của trang chỉ nhận giá trị mới vài lần mỗi giây.
   const [look, setLook] = useState(saved);
   const latest = useRef(saved);
@@ -243,7 +244,8 @@ function BeautyPanel({ look: saved, onChange }: { look: Beauty; onChange: (look:
   const same = (a: Beauty, b: Beauty) => SLIDERS.every(s => a[s.key] === b[s.key]);
 
   return (
-    <div className="beauty -mt-3 mb-6 rounded-[6px] border-[1.5px] border-ink px-4 py-[14px] animate-[up_0.25s_ease-out_both] max-lg:order-2 max-lg:m-0 short:mb-4! dock:px-3 dock:py-3">
+    <div className={`beauty -mt-3 mb-6 rounded-[6px] border-[1.5px] border-ink px-4 py-[14px] animate-[up_0.25s_ease-out_both] max-lg:order-2 max-lg:m-0 short:mb-4! dock:px-3 dock:py-3 ${className}`}>
+      <h3 className="mb-2 text-[0.95rem] font-bold">Làm đẹp trước khi chụp <span className="font-normal text-muted">· xem ngay trên hình của bạn</span></h3>
       <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Kiểu có sẵn">
         {PRESETS.map(p => (
           <button key={p.name} type="button" className={chip(same(look, p.look), "small")} onClick={() => change(p.look)}>{p.name}</button>
@@ -260,7 +262,7 @@ function BeautyPanel({ look: saved, onChange }: { look: Beauty; onChange: (look:
       </div>
       <p className="mt-3 text-[0.84rem] text-muted">
         {wantsFace && model === "loading" ? "Đang tải bộ nhận diện khuôn mặt…"
-          : wantsFace && model === "failed" ? "Máy này không chạy được nhận diện khuôn mặt nên chưa thon mặt và trang điểm được. Làm sáng và làm mịn vẫn dùng bình thường."
+          : wantsFace && model === "failed" ? "Máy này không chạy được nhận diện khuôn mặt nên chưa bóp mặt và trang điểm được. Làm trắng và làm mịn vẫn dùng bình thường."
           : "Chỉ ảnh của bạn được chỉnh. Người kia thấy kết quả trong ảnh chụp, còn hình trực tiếp vẫn là hình gốc."}
       </p>
     </div>

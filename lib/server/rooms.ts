@@ -358,6 +358,9 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
     }
     case 'start': {
       if (room.phase === 'shooting' && room.session && Date.now() < sessionEnd(room.session)) throw new HttpError(409, 'Đang chụp rồi');
+      // Người bấm chụp tự báo camera của mình đang bật: trạng thái "sẵn sàng" trên máy chủ có thể đã bị hạ
+      // sau một lần rớt mạng ngắn mà máy người dùng chưa kịp báo lại.
+      if (body.ready === true) member.ready = true;
       const both = room.members.length === 2 && room.members.every(m => m.ready && isOnline(room, m.slot));
       const partnerHere = room.members.some(m => m.slot !== member.slot && isOnline(room, m.slot));
       const alone = !both && body.solo === true;

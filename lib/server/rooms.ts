@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'crypto';
 import {
@@ -11,7 +12,12 @@ import {
  * Trạng thái kết nối (ai đang mở trang) chỉ nằm trong bộ nhớ.
  */
 
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+// Trên Vercel / Netlify / Lambda thư mục chứa mã nguồn chỉ đọc được, chỉ thư mục tạm là ghi được.
+const SERVERLESS = !!(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = process.env.DATA_DIR || (SERVERLESS ? path.join(os.tmpdir(), 'ke-ben') : path.join(process.cwd(), 'data'));
+/** Ảnh không ghi được xuống đĩa thì giữ tạm trong bộ nhớ, để một ổ đĩa hỏng hay chỉ-đọc không làm mất ảnh vừa chụp. */
+const memoryPhotos = (): Map<string, Buffer> => ((globalThis as { __keBenPhotos?: Map<string, Buffer> }).__keBenPhotos ||= new Map());
+const dropMemoryPhotos = (code: string) => { const m = memoryPhotos(); for (const k of [...m.keys()]) if (k.startsWith(code + '/')) m.delete(k); };
 const ROOMS_DIR = path.join(DATA_DIR, 'rooms');
 
 const PHOTO_TTL_MS = 24 * 60 * 60 * 1000;   // ảnh tự xóa sau 24 giờ
@@ -127,6 +133,7 @@ function destroy(room: Room) {
   }
   s.rooms.delete(room.code);
   s.byShare.delete(room.shareId);
+  dropMemoryPhotos(room.code);
   try { fs.rmSync(roomDir(room.code), { recursive: true, force: true }); } catch { /* sẽ thử lại lần sau */ }
 }
 
@@ -438,6 +445,7 @@ function removeMember(room: Room, slot: Slot) {
 const PHOTO_NAME = /^([0-9a-f]{8})-([01])-(\d)$/;
 
 function removePhotos(room: Room) {
+  dropMemoryPhotos(room.code);
   try {
     for (const f of fs.readdirSync(roomDir(room.code))) if (f.endsWith('.jpg')) fs.unlinkSync(path.join(roomDir(room.code), f));
   } catch { /* chưa có ảnh */ }
@@ -453,8 +461,14 @@ export function saveShot(room: Room, member: Member, index: number, data: Buffer
   if (s.up[member.slot][index]) throw new HttpError(409, 'Ảnh này đã được gửi');
   if (data.length < 100 || data.length > MAX_SHOT_BYTES) throw new HttpError(413, 'Ảnh quá lớn');
   if (!(data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)) throw new HttpError(415, 'Chỉ nhận ảnh JPEG');
-  fs.mkdirSync(roomDir(room.code), { recursive: true });
-  fs.writeFileSync(path.join(roomDir(room.code), `${s.id}-${member.slot}-${index}.jpg`), data);
+  const name = `${s.id}-${member.slot}-${index}.jpg`;
+  try {
+    fs.mkdirSync(roomDir(room.code), { recursive: true });
+    fs.writeFileSync(path.join(roomDir(room.code), name), data);
+  } catch (e) {
+    console.error('[rooms] Không ghi được ảnh xuống đĩa, giữ trong bộ nhớ', room.code, e);
+    memoryPhotos().set(`${room.code}/${name}`, data);
+  }
   s.up[member.slot][index] = true;
   room.lastShotAt = now;
   touch(room);
@@ -472,6 +486,8 @@ export function readPhoto(shareId: string, name: string): Buffer {
   const room = roomByShare(shareId);
   const m = name.match(PHOTO_NAME);
   if (!m || !room.session || m[1] !== room.session.id) throw new HttpError(404, 'Không tìm thấy ảnh');
+  const kept = memoryPhotos().get(`${room.code}/${name}.jpg`);
+  if (kept) return kept;
   try { return fs.readFileSync(path.join(roomDir(room.code), `${name}.jpg`)); }
   catch { throw new HttpError(404, 'Không tìm thấy ảnh'); }
 }

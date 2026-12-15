@@ -1,11 +1,10 @@
 "use client";
-import { memo, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { COUNTDOWN_OPTIONS, FRAMES, SHOT_OPTIONS, formatCode, type FrameId } from "@/lib/shared";
+import { COUNTDOWN_OPTIONS, SHOT_OPTIONS, formatCode } from "@/lib/shared";
 import { Chips, Icon, Logo, btn, PAGE, TOPBAR, OPTION_TITLE, chip } from "../ui";
-import FrameThumb from "../FrameThumb";
 import { NO_BEAUTY, hasBeauty, loadFaceModel, needsFace, type Beauty } from "@/lib/client/beauty";
-import { Modal, PersonTile, sides, type RoomCtx } from "./shared";
+import { FramePicker, Modal, PersonTile, sides, type RoomCtx } from "./shared";
 
 async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; }
@@ -36,6 +35,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
   const [qr, setQr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [beautyOpen, setBeautyOpen] = useState(false);
+  const [soloOpen, setSoloOpen] = useState(false);
   const beautyOn = hasBeauty(prefs.look);
   useEffect(() => { setOrigin(window.location.origin); }, []);
 
@@ -130,7 +130,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
             <h2 className="text-[1.05rem] font-bold">Chọn khung ảnh</h2>
             <span className="text-[0.88rem] text-muted">Người kia sẽ thấy lựa chọn của bạn</span>
           </div>
-          <FramePicker frame={state.frame} act={act} />
+          <FramePicker frame={state.frame} act={act} className="max-lg:order-5" />
         </section>
 
         <aside className="lobby-side flex flex-col gap-5 max-lg:contents short:flex! short:gap-[14px]!">
@@ -169,7 +169,7 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
             <button type="button" className={btn("red", "xl", "dock:w-auto dock:min-w-0 dock:flex-1 dock:px-3 dock:text-[1.1rem]")} disabled={!bothReady || starting} onClick={() => start()}>Bắt đầu chụp</button>
             <p className="start-hint text-center text-[0.88rem] text-muted dock:order-first dock:basis-full dock:text-[0.82rem]" role="status">{hint}</p>
             {!partner?.online && (
-              <button type="button" className={btn("ghost", "md", "solo-btn mt-1 w-full border-ink! dock:mt-0 dock:w-auto dock:flex-none dock:px-3 dock:text-[0.9rem]")} disabled={!canSolo || starting} onClick={() => start(true)}
+              <button type="button" className={btn("ghost", "md", "solo-btn mt-1 w-full border-ink! dock:mt-0 dock:w-auto dock:flex-none dock:px-3 dock:text-[0.9rem]")} disabled={!canSolo || starting} onClick={() => setSoloOpen(true)}
                 title={canSolo ? undefined : "Hãy bật camera trước"}>
                 <span className="dock:hidden">Chưa có ai? </span>Chụp một mình
               </button>
@@ -177,6 +177,18 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
           </div>
         </aside>
       </main>
+
+      {/* Chụp một mình: chốt khung trước, bấm bắt đầu thì máy mới đếm ngược. */}
+      {soloOpen && (
+        <Modal title="Chọn khung rồi mới chụp" onClose={() => setSoloOpen(false)} wide>
+          <p className="mb-3 text-muted">Chọn khung cho dải ảnh của bạn. Bấm bắt đầu thì máy mới đếm ngược; chụp xong vẫn đổi khung được.</p>
+          <FramePicker frame={state.frame} act={act} />
+          <div className="mt-2 flex flex-wrap justify-end gap-2">
+            <button type="button" className={btn("ghost")} onClick={() => setSoloOpen(false)}>Để sau</button>
+            <button type="button" className={btn("red")} disabled={!canSolo || starting} onClick={async () => { await start(true); setSoloOpen(false); }}>Bắt đầu chụp</button>
+          </div>
+        </Modal>
+      )}
 
       {qr && (
         <Modal title="Quét để vào phòng" onClose={() => setQr(null)}>
@@ -188,21 +200,6 @@ export default function Lobby({ ctx }: { ctx: RoomCtx }) {
     </div>
   );
 }
-
-/** Hàng mẫu khung. Tách riêng để không phải vẽ lại mỗi lần kéo thanh làm đẹp. */
-const FramePicker = memo(function FramePicker({ frame, act }: { frame: FrameId; act: RoomCtx["act"] }) {
-  return (
-    <div className="frames flex snap-x snap-proximity gap-[10px] overflow-x-auto px-0.5 pt-0.5 pb-3 max-lg:order-5" role="radiogroup" aria-label="Khung ảnh">
-      {FRAMES.map(f => (
-        <button key={f.id} type="button" role="radio" aria-checked={frame === f.id}
-          className={`frame-option flex w-[132px] flex-none snap-start flex-col items-stretch gap-2 rounded-[4px] border-[1.5px] bg-white px-[10px] pt-[10px] pb-2 text-center text-[0.9rem] hover:border-ink ${frame === f.id ? "is-on border-ink font-bold shadow-[inset_0_0_0_1.5px_var(--color-ink)]" : "border-line font-medium"}`} onClick={() => act({ type: "settings", frame: f.id })}>
-          <FrameThumb frame={f.id} shots={2} width={300} className="h-[132px] w-full rounded-[2px] bg-paper object-contain" />
-          {f.name}
-        </button>
-      ))}
-    </div>
-  );
-});
 
 const SLIDERS: { key: keyof Beauty; label: string }[] = [
   { key: "slim", label: "Thon mặt" },

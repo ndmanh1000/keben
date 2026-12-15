@@ -19,7 +19,7 @@ type Patch = Partial<Pick<RoomState, "frame" | "shots" | "countdown" | "swapped"
 
 function guessPatch(body: Record<string, unknown>, s: RoomState): Patch | null {
   const pick = (keys: string[]) => Object.fromEntries(keys.filter(k => body[k] !== undefined && body[k] !== null).map(k => [k, body[k]]));
-  if (body.type === "settings" && s.phase === "lobby") return pick(["frame", "shots", "countdown"]) as Patch;
+  if (body.type === "settings" && s.phase !== "shooting") return pick(s.phase === "lobby" ? ["frame", "shots", "countdown"] : ["frame"]) as Patch;
   if (body.type === "swap") return { swapped: !s.swapped };
   if (body.type === "style") { const style = pick(["filter", "layout", "effects", "stickers"]); return Object.keys(style).length ? { style } as Patch : null; }
   return null;

@@ -331,10 +331,13 @@ export function act(room: Room, member: Member, body: Record<string, unknown>): 
       return;
 
     case 'settings': {
-      if (room.phase !== 'lobby') throw new HttpError(409, 'Không đổi được khi đang chụp');
+      if (room.phase === 'shooting') throw new HttpError(409, 'Không đổi được khi đang chụp');
+      // Khung đổi được cả sau khi chụp xong; số kiểu và thời gian đếm chỉ đổi trước khi chụp.
       if (oneOf(FRAMES.map(f => f.id), body.frame)) room.frame = body.frame;
-      if (oneOf(SHOT_OPTIONS, body.shots)) room.shots = body.shots;
-      if (oneOf(COUNTDOWN_OPTIONS, body.countdown)) room.countdown = body.countdown;
+      if (room.phase === 'lobby') {
+        if (oneOf(SHOT_OPTIONS, body.shots)) room.shots = body.shots;
+        if (oneOf(COUNTDOWN_OPTIONS, body.countdown)) room.countdown = body.countdown;
+      }
       touch(room);
       return;
     }

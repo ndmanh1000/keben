@@ -2,10 +2,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EFFECTS, FILTERS, LAYOUTS, MAX_STICKERS, defaultCaption, formatCode, type EffectId, type FilterId, type LayoutId, type Sticker } from "@/lib/shared";
 import { canvasToPng, composeGifFrames, composeStrip, downloadBlob, formatDate } from "@/lib/client/compose";
+import type { FrameSample } from "../FrameThumb";
 import { DECORS, DECOR_GROUPS, decorOf, hitSticker, type Decor, type DecorGroup } from "@/lib/client/decor";
 import { encodeGif } from "@/lib/client/gif";
 import { Chips, Icon, Logo, Spinner, btn, chip, INPUT, LINK_BTN, LEAD, PAGE, TOPBAR, PRESENCE, OPTION_TITLE, result, resultStrip, resultCanvas, RESULT_LOADING, RESULT_SIDE, RESULT_TITLE, RESULT_ACTIONS, ACTION_BTN } from "../ui";
-import { MicButton, sides, useStrip, type RoomCtx } from "./shared";
+import { FramePicker, MicButton, sides, useStrip, type RoomCtx } from "./shared";
 
 export default function Result({ ctx }: { ctx: RoomCtx }) {
   const { state, partner, act, notify } = ctx;
@@ -31,9 +32,11 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
   const listRef = useRef(list);
   listRef.current = list;
   const [selected, setSelected] = useState<string | null>(null);
-  const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
-  const dragRef = useRef<{ id: string; dx: number; dy: number; x: number; y: number; moved: boolean } | null>(null);
-  const stickers = useMemo(() => (drag ? list.map(s => (s.id === drag.id ? { ...s, x: drag.x, y: drag.y } : s)) : list), [list, drag]);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number; s: number; r: number } | null>(null);
+  const dragRef = useRef<{ id: string; dx: number; dy: number; x: number; y: number; s: number; r: number; moved: boolean } | null>(null);
+  const stickers = useMemo(() => (drag ? list.map(s => (s.id === drag.id ? { ...s, x: drag.x, y: drag.y, s: drag.s, r: drag.r } : s)) : list), [list, drag]);
   const stickersRef = useRef(stickers);
   stickersRef.current = stickers;
   const chosen = stickers.find(s => s.id === selected) || null;
@@ -49,42 +52,88 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
     solo: solo !== undefined,
   });
 
+  // Ảnh vừa chụp để ướm vào từng mẫu khung; chỉ dựng lại khi ảnh, bộ lọc, hiệu ứng hay lời đề đổi (kéo nhãn thì không).
+  const sampleLeft = input?.left, sampleRight = input?.right, sampleEffects = state.style.effects.join(","), sampleDate = input?.date || "";
+  const sample = useMemo<FrameSample | undefined>(() => (sampleLeft && sampleRight
+    ? { left: sampleLeft, right: sampleRight, filter: state.style.filter, effects: sampleEffects ? (sampleEffects.split(",") as EffectId[]) : [], solo: solo !== undefined, caption, date: sampleDate }
+    : undefined), [sampleLeft, sampleRight, state.style.filter, sampleEffects, solo, caption, sampleDate]);
+
   const unit = (v: number) => Math.min(1, Math.max(0, v));
   const point = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const el = e.currentTarget;
     return { x: e.nativeEvent.offsetX / el.clientWidth, y: e.nativeEvent.offsetY / el.clientHeight };
   };
+  /* Một ngón: kéo nhãn. Hai ngón: chụm / xoè để thu phóng, vặn để xoay nhãn đang chọn (ngón thứ hai đặt đâu trên dải ảnh cũng được). */
+  const pts = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ d0: number; a0: number; s0: number; r0: number } | null>(null);
+  const missed = useRef(false);
+  const span = () => {
+    const [a, b] = [...pts.current.values()];
+    return { d: Math.hypot(b.x - a.x, b.y - a.y), a: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI };
+  };
   const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const el = e.currentTarget, p = point(e);
-    const hit = hitSticker(stickersRef.current, p.x, p.y, el.width, el.height);
-    setSelected(hit ? hit.id : null);
-    if (!hit) return;
-    el.setPointerCapture(e.pointerId);
-    dragRef.current = { id: hit.id, dx: p.x - hit.x, dy: p.y - hit.y, x: hit.x, y: hit.y, moved: false };
+    pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.current.size === 1) {
+      pinch.current = null;
+      const hit = hitSticker(stickersRef.current, p.x, p.y, el.width, el.height);
+      missed.current = !hit;                 // chạm ra ngoài: nhấc tay mới bỏ chọn, để còn kịp đặt ngón thứ hai
+      if (!hit) { dragRef.current = null; return; }
+      setSelected(hit.id);
+      el.setPointerCapture(e.pointerId);
+      dragRef.current = { id: hit.id, dx: p.x - hit.x, dy: p.y - hit.y, x: hit.x, y: hit.y, s: hit.s, r: hit.r, moved: false };
+    } else if (pts.current.size === 2) {
+      const cur = dragRef.current || stickersRef.current.find(s => s.id === selectedRef.current);
+      if (!cur) return;
+      for (const id of pts.current.keys()) { try { el.setPointerCapture(id); } catch { /* ngón kia đã nhấc */ } }
+      const d = dragRef.current || (dragRef.current = { id: cur.id, dx: 0, dy: 0, x: cur.x, y: cur.y, s: cur.s, r: cur.r, moved: false });
+      const g = span();
+      pinch.current = { d0: Math.max(8, g.d), a0: g.a, s0: d.s, r0: d.r };
+      missed.current = false;
+    }
   };
   const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pts.current.has(e.pointerId)) pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const d = dragRef.current;
     if (!d) return;
-    const p = point(e);
-    d.x = unit(p.x - d.dx); d.y = unit(p.y - d.dy); d.moved = true;
-    setDrag({ id: d.id, x: d.x, y: d.y });
+    const z = pinch.current;
+    if (z) {
+      if (pts.current.size < 2) return;      // còn một ngón sau khi chụm: đứng yên, khỏi giật nhãn
+      const g = span();
+      d.s = Math.min(1, Math.max(0.05, (z.s0 * g.d) / z.d0));
+      d.r = ((((z.r0 + g.a - z.a0 + 180) % 360) + 360) % 360) - 180;
+    } else {
+      const p = point(e);
+      d.x = unit(p.x - d.dx); d.y = unit(p.y - d.dy);
+    }
+    d.moved = true;
+    setDrag({ id: d.id, x: d.x, y: d.y, s: d.s, r: d.r });
   };
-  const onUp = () => {
+  const onUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    pts.current.delete(e.pointerId);
+    if (pts.current.size) return;
     const d = dragRef.current;
     dragRef.current = null;
-    if (d?.moved) sendStickers(listRef.current.map(s => (s.id === d.id ? { ...s, x: d.x, y: d.y } : s)));
+    pinch.current = null;
+    if (d?.moved) sendStickers(listRef.current.map(s => (s.id === d.id ? { ...s, x: d.x, y: d.y, s: d.s, r: d.r } : s)));
+    else if (missed.current) setSelected(null);
+    missed.current = false;
     setDrag(null);
   };
-  // Ngón tay đặt trúng một nhãn thì giữ trang đứng yên để kéo nhãn; đặt ra ngoài thì vẫn cuộn trang như thường.
+  // Ngón tay đặt trúng một nhãn (hoặc đặt hai ngón khi đang chọn nhãn) thì giữ trang đứng yên; còn lại vẫn cuộn trang như thường.
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
     const onTouch = (e: TouchEvent) => {
       const t = e.touches[0], r = el.getBoundingClientRect();
-      if (t && hitSticker(stickersRef.current, (t.clientX - r.left) / r.width, (t.clientY - r.top) / r.height, el.width, el.height)) e.preventDefault();
+      if (!e.cancelable) return;
+      if (e.touches.length >= 2 && selectedRef.current) e.preventDefault();
+      else if (t && hitSticker(stickersRef.current, (t.clientX - r.left) / r.width, (t.clientY - r.top) / r.height, el.width, el.height)) e.preventDefault();
     };
+    const onTouchMove = (e: TouchEvent) => { if (e.touches.length >= 2 && selectedRef.current && e.cancelable) e.preventDefault(); };
     el.addEventListener("touchstart", onTouch, { passive: false });
-    return () => el.removeEventListener("touchstart", onTouch);
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => { el.removeEventListener("touchstart", onTouch); el.removeEventListener("touchmove", onTouchMove); };
   }, [canvasRef]);
 
   const [group, setGroup] = useState<DecorGroup>("meme");
@@ -189,6 +238,10 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
           {missing && <p className="notice mt-4 flex items-start gap-2 rounded-[2px] bg-yellow px-3 py-[10px] text-[0.92rem]"><Icon name="alert" size={18} /> Có kiểu chưa nhận được ảnh của một người. Ô đó sẽ tự hiện khi ảnh tới; nếu không, hãy chụp lại.</p>}
 
           <div className="result-options mt-[30px] flex max-w-[600px] flex-col gap-5 border-t-2 border-ink pt-6 short:mt-[14px]! short:gap-[14px]! short:pt-[14px]!">
+            <div className="option min-w-0">
+              <h3 className={OPTION_TITLE}>Khung ảnh <span className="font-normal text-muted">· ướm sẵn ảnh của bạn vào từng mẫu để so, chạm là đổi</span></h3>
+              <FramePicker frame={state.frame} act={act} sample={sample} className="pb-1!" />
+            </div>
             <div className="option">
               <h3 className={OPTION_TITLE}>Bộ lọc</h3>
               <Chips<FilterId> label="Bộ lọc" value={state.style.filter} onChange={v => act({ type: "style", filter: v })}
@@ -204,7 +257,7 @@ export default function Result({ ctx }: { ctx: RoomCtx }) {
               </div>
             </div>
             <div className="option">
-              <h3 className={OPTION_TITLE}>Nhãn dán <span className="font-normal text-muted">· kéo thả vào dải ảnh, hoặc chạm để dán</span></h3>
+              <h3 className={OPTION_TITLE}>Nhãn dán <span className="font-normal text-muted">· kéo thả vào dải ảnh, hoặc chạm để dán · chụm hai ngón để phóng to, thu nhỏ, xoay</span></h3>
               <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1.5" role="radiogroup" aria-label="Nhóm nhãn dán">
                 {DECOR_GROUPS.map(g => (
                   <button key={g.id} type="button" role="radio" aria-checked={group === g.id} className={`${chip(group === g.id, "small")} flex-none whitespace-nowrap`} onClick={() => setGroup(g.id)}>{g.name}</button>

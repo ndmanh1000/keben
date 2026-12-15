@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { PublicMember, RoomState, Slot } from "@/lib/shared";
 import type { Camera } from "@/lib/client/media";
 import { drawMirrored, useAttach } from "@/lib/client/media";
@@ -7,7 +7,8 @@ import { applyBeauty, detectFaces, hasBeauty, needsFace, type Beauty, type Face 
 import type { Prefs } from "@/lib/client/api";
 import { useSpeaking } from "@/lib/client/voice";
 import { composeStrip, fontsReady, loadImage, type StripInput } from "@/lib/client/compose";
-import type { EffectId, FilterId, FrameId, LayoutId, Sticker } from "@/lib/shared";
+import { FRAMES, type EffectId, type FilterId, type FrameId, type LayoutId, type Sticker } from "@/lib/shared";
+import FrameThumb, { type FrameSample } from "../FrameThumb";
 import { drawStickers, loadDecors } from "@/lib/client/decor";
 import { Icon, PersonArt, Spinner, btn, ICON_BTN, roundBtn } from "../ui";
 
@@ -211,6 +212,21 @@ export function Modal({ title, onClose, wide = false, children }: { title: strin
     </div>
   );
 }
+
+/** Hàng mẫu khung, dùng ở phòng chờ và màn dải ảnh. Tách riêng để không phải vẽ lại khi phần khác của trang đổi. */
+export const FramePicker = memo(function FramePicker({ frame, act, className = "", sample }: { frame: FrameId; act: RoomCtx["act"]; className?: string; sample?: FrameSample }) {
+  return (
+    <div className={`frames flex snap-x snap-proximity gap-[10px] overflow-x-auto px-0.5 pt-0.5 pb-3 ${className}`} role="radiogroup" aria-label="Khung ảnh">
+      {FRAMES.map(f => (
+        <button key={f.id} type="button" role="radio" aria-checked={frame === f.id}
+          className={`frame-option flex ${sample ? "w-[150px]" : "w-[132px]"} flex-none snap-start flex-col items-stretch gap-2 rounded-[4px] border-[1.5px] bg-white px-[10px] pt-[10px] pb-2 text-center text-[0.9rem] hover:border-ink ${frame === f.id ? "is-on border-ink font-bold shadow-[inset_0_0_0_1.5px_var(--color-ink)]" : "border-line font-medium"}`} onClick={() => act({ type: "settings", frame: f.id })}>
+          <FrameThumb frame={f.id} shots={2} width={sample ? 360 : 300} sample={sample} className={`${sample ? "h-[176px]" : "h-[132px]"} w-full rounded-[2px] bg-paper object-contain`} />
+          {f.name}
+        </button>
+      ))}
+    </div>
+  );
+});
 
 /* ── Dải ảnh ── */
 

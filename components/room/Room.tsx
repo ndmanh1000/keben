@@ -116,8 +116,19 @@ export default function Room({ code }: { code: string }) {
   /* Video trực tiếp giữa hai người */
   const sendSignal = useCallback((data: unknown) => { room.action({ type: "signal", data }).catch(() => {}); }, [room.action]);
   const listenSignal = useCallback((fn: (data: unknown) => void) => room.listen("signal", fn), [room.listen]);
+  // Kênh báo tin với máy chủ thỉnh thoảng rớt rồi tự nối lại trong vài giây. Đường hình giữa hai máy không đi
+  // qua kênh đó, nên đừng dựng lại nó mỗi lần như vậy (hình sẽ đứng vài giây): chỉ ngắt khi người kia vắng hẳn.
+  const wantPeer = room.status === "ok" && room.connected && !!partner?.online;
+  const hasPartner = room.status === "ok" && !!partner;
+  const [peerOn, setPeerOn] = useState(false);
+  useEffect(() => {
+    if (wantPeer) { setPeerOn(true); return; }
+    if (!hasPartner) { setPeerOn(false); return; }
+    const timer = setTimeout(() => setPeerOn(false), 12_000);
+    return () => clearTimeout(timer);
+  }, [wantPeer, hasPartner]);
   const peer = usePeer({
-    enabled: room.status === "ok" && room.connected && !!partner?.online,
+    enabled: peerOn,
     offerer: slot === 0, local: camera.stream, ice: room.ice, send: sendSignal, listen: listenSignal,
   });
 

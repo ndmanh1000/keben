@@ -43,6 +43,7 @@ export function usePeer({ enabled, offerer, local, ice, send, listen }: Options)
     let closed = false;
     let pc: RTCPeerConnection | null = null;
     let sid = "";
+    let madeAt = 0;
     let pending: RTCIceCandidateInit[] = [];
     let helloTimer: ReturnType<typeof setInterval> | null = null;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -57,6 +58,7 @@ export function usePeer({ enabled, offerer, local, ice, send, listen }: Options)
     const create = (session: string) => {
       destroy();
       sid = session;
+      madeAt = Date.now();
       const conn = new RTCPeerConnection({ iceServers: ice });
       pc = conn; pcRef.current = conn;
       setState("connecting");
@@ -70,7 +72,7 @@ export function usePeer({ enabled, offerer, local, ice, send, listen }: Options)
       conn.onconnectionstatechange = () => {
         if (closed || conn !== pc) return;
         const st = conn.connectionState;
-        if (st === "connected") setState("connected");
+        if (st === "connected") { setState("connected"); tuneVideo(conn); }
         else if (st === "failed" || st === "disconnected") {
           setState(st === "failed" ? "failed" : "connecting");
           if (restartTimer) clearTimeout(restartTimer);
@@ -97,11 +99,17 @@ export function usePeer({ enabled, offerer, local, ice, send, listen }: Options)
     const onSignal = async (raw: unknown) => {
       const s = (raw || {}) as Signal;
       try {
-        if (s.hello) { if (offerer) await startOffer(); return; }
+        if (s.hello) {
+          // Lời chào được nhắc lại vài giây một lần; lời mời vừa gửi còn đang trên đường thì đừng dựng lại từ đầu.
+          const fresh = pc && Date.now() - madeAt < 4000 && (pc.connectionState === "new" || pc.connectionState === "connecting");
+          if (offerer && !fresh) await startOffer();
+          return;
+        }
         if (offerer) {
           if (!pc || s.sid !== sid) return;                    // tín hiệu của phiên cũ
           if (s.description?.type === "answer" && pc.signalingState === "have-local-offer") {
             await pc.setRemoteDescription(s.description);
+            tuneVideo(pc);
             for (const c of pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
           } else if (s.candidate) {
             if (pc.remoteDescription) await pc.addIceCandidate(s.candidate).catch(() => {}); else pending.push(s.candidate);
@@ -115,6 +123,7 @@ export function usePeer({ enabled, offerer, local, ice, send, listen }: Options)
           conn.getTransceivers().forEach(t => { t.direction = "sendrecv"; });
           attachTracks(conn, localRef.current);
           await conn.setLocalDescription(await conn.createAnswer());
+          tuneVideo(conn);
           if (conn === pc && conn.localDescription) out({ sid, description: conn.localDescription.toJSON() });
           for (const c of pending.splice(0)) await conn.addIceCandidate(c).catch(() => {});
         } else if (s.candidate && s.sid) {
@@ -158,5 +167,35 @@ function attachTracks(pc: RTCPeerConnection, local: MediaStream | null) {
     const kind = t.receiver.track?.kind;
     const want = kind === "video" ? video : kind === "audio" ? audio : undefined;
     if (want !== undefined && t.sender.track !== want) t.sender.replaceTrack(want).catch(() => {});
+  }
+  tuneVideo(pc);
+}
+
+/** Cạnh ngắn của hình gửi đi. Ô hình của người kia trên màn hình nhỏ hơn mức này nên không thấy khác biệt. */
+const SEND_SHORT_SIDE = 480;
+
+/**
+ * Hình gửi cho người kia chỉ để nhìn nhau tạo dáng (ảnh chụp lấy từ camera của chính mỗi máy, vẫn nét như cũ),
+ * nên gửi vừa đủ: hình nhỏ hơn, giới hạn băng thông, và khi mạng yếu thì giảm độ nét chứ không giảm độ mượt.
+ * Nhờ vậy điện thoại đỡ nóng, mạng 4G và máy chủ trung gian không bị nghẽn.
+ */
+function tuneVideo(pc: RTCPeerConnection) {
+  for (const t of pc.getTransceivers()) {
+    const sender = t.sender, track = sender.track;
+    if (!track || track.kind !== "video") continue;
+    try {
+      const size = track.getSettings();
+      const short = Math.min(size.width || 0, size.height || 0);
+      const p = sender.getParameters();
+      if (!p.encodings?.length) continue;               // chưa thương lượng xong: sẽ gọi lại khi nối được
+      const enc = p.encodings[0];
+      const scale = short > SEND_SHORT_SIDE ? short / SEND_SHORT_SIDE : 1;
+      if (enc.maxBitrate === 700_000 && enc.maxFramerate === 24 && enc.scaleResolutionDownBy === scale && p.degradationPreference === "maintain-framerate") continue;
+      enc.maxBitrate = 700_000;
+      enc.maxFramerate = 24;
+      enc.scaleResolutionDownBy = scale;
+      p.degradationPreference = "maintain-framerate";
+      sender.setParameters(p).catch(() => {});
+    } catch { /* trình duyệt không cho chỉnh: giữ mặc định */ }
   }
 }
